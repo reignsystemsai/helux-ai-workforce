@@ -4720,7 +4720,11 @@ async function finalizeAfterTerminal(callId, technicalStatus) {
   );
   queueMondaySync(callId, "manual_review_required");
 }
+const LEGACY_CUSTOMER_DIALING_ENABLED = false;
 async function placeTwilioCall(call, options = {}) {
+  if (!LEGACY_CUSTOMER_DIALING_ENABLED) {
+    throw new HttpError(409, "Legacy dialing is retired. Use the guarded PREPHUB outbound queue.");
+  }
   let refreshedCall = await getCallById(call.call_id);
   if (!refreshedCall) throw new Error("Call sequence not found.");
 
