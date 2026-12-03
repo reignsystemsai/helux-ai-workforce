@@ -133,7 +133,7 @@ function openingDelivery(scriptLine,payload){
  return '';
 }
 function openingConfusion(words){const text=normalize(words);return /congrat|(?:for|about) what|what for|what.{0,12}(?:won|approved)/i.test(text)||/^(?:what|huh|pardon(?: me)?|sorry|excuse me|come again|say (?:that|it) again|why|what do you mean|what (?:is|s) (?:this|that)(?: about)?|who (?:is this|are you)|i m confused|i (?:don t|do not) understand|confused)$/.test(text);}
-function clientExitTurn(words){if(automatedPrompt(String(words||'')))return null;const text=String(words||'').replace(/[’]/g,"'");if(/\b(?:stop calling|do not call|don't call|remove me|take me off|no me llame|deje de llamarme)\b/i.test(text))return {stage:'wrapup',finishOutcome:'stop',finishReason:'Client requested no further calls'};if(/\b(?:don't|do not|not ready to).{0,12}(?:hang up|end|finish)\b/i.test(text))return null;if(/^(?:(?:all right|alright|okay|ok|thanks|thank you)[,!. ]+)*(?:goodbye|bye)(?:[.! ]|$)/i.test(text)||/\b(?:hang up|hung up|end (?:the|this) call|getting off (?:the|this) phone|ending (?:the|this) call)\b/i.test(text)||/\b(?:have to go|got to go|need to go)\b/i.test(text)&&!/call.{0,15}back|callback/i.test(text))return {stage:'wrapup',finishOutcome:'completed',finishReason:'Client ended the call',instructions:'Do not explain more or ask another question. Say a polite goodbye and end the provider call.'};return null;}
+function clientExitTurn(words){if(automatedPrompt(String(words||'')))return null;const text=String(words||'').replace(/[’]/g,"'");const stop=programPolicy.stopRequest(text,programPolicy.spanish(text)?'es':'en');if(stop)return {stage:'wrapup',finishOutcome:'stop',finishReason:stop.explicit?'Client requested no further calls':'Client no longer interested',scriptLine:stop.text};if(/\b(?:don't|do not|not ready to).{0,12}(?:hang up|end|finish)\b/i.test(text))return null;if(/^(?:(?:all right|alright|okay|ok|thanks|thank you)[,!. ]+)*(?:goodbye|bye)(?:[.! ]|$)/i.test(text)||/\b(?:hang up|hung up|end (?:the|this) call|getting off (?:the|this) phone|ending (?:the|this) call)\b/i.test(text)||/\b(?:have to go|got to go|need to go)\b/i.test(text)&&!/call.{0,15}back|callback/i.test(text))return {stage:'wrapup',finishOutcome:'completed',finishReason:'Client ended the call',instructions:'Do not explain more or ask another question. Say a polite goodbye and end the provider call.'};return null;}
 function nextGuidedTurnRaw(stage,words,payload){
  const text=normalizeAffirmation(words).replace(/^(?:(?:oh|uh|um|well|ah)[,!. ]+)+/i,''),yes=/^(?:yes|yeah|yep|yup|sure|okay|ok|correct|right|absolutely|speaking|that.s me|this is|i am|i.m (?:in|logged)|i (?:did|do|have)|no problem)\b/i.test(text),no=/^(?:no(?! problem)|nope|not yet|not now|i (?:can.t|cannot|don.t|do not)|busy)\b/i.test(text),callback=/\b(call.*back|another time|busy|not now|can.t talk|cannot talk)\b/i.test(text);
  const only=' Speak the supplied client-facing line naturally, then WAIT. Ask only ONE question, mostly yes/no. Never say "confirmed" to the client. Do not announce identity verification. No extra greeting, how-are-you exchange, inquiry confirmation, filler, or list of interview questions. If they ask a real question, answer briefly within the approved preparation task and return to the current step; do not treat a question as yes. Never interpret unclear speech as yes. Respect stop requests immediately.';
@@ -429,13 +429,14 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
   async function acceptRequestedCallback(proposal,words){
    if(finishing||closed)return;automaticWelcome=false;automaticWelcomeMarker=null;pendingCallback=null;relativeCallback=null;cancelEmailWait();cancelPresence();cancelOpeningWait();cancelLiveDecision();normalEndCalls.add(c.action_id);finishing=true;questionAskedSinceClient=false;
    queueConversationNote({normal_end_requested:true,outcome:'callback',callback_requested:true,callback_save_pending:true,callback_request_quote:words,summary:'Client requested a callback '+proposal.label});
-   finishTimer=setTimeout(endCall,20000);requestResponse({scriptLine:'Yes, absolutely. I’ll give you a call back '+proposal.label+'. Thank you for your time. I’ll talk to you soon. Goodbye.'});
+   finishTimer=setTimeout(endCall,20000);if(!proposal.briefReply)requestResponse({scriptLine:'Yes, absolutely. I’ll give you a call back '+proposal.label+'. Thank you for your time. I’ll talk to you soon. Goodbye.'});
    const source=c,turns=liveConversation?.snapshot()||c.transcript;
    callbackSavePromise=(async()=>{try{await mutations;let saved;
     if(source.payload.rehearsal_recording===true)saved={scheduled:true,simulated:true,callback:{id:'TEST-CALLBACK-'+source.action_id,due_at:proposal.callback_at}};
     else{const body=JSON.stringify({action:'schedule_callback',action_id:source.action_id,callback_at:proposal.callback_at,timezone:proposal.timezone,request_quote:words,confirmation_quote:words,requested_time:true,...(proposal.relative_seconds?{relative_seconds:proposal.relative_seconds}:{}),transcript:turns}),time=String(Date.now()),signature=createHmac('sha256',heluxKey).update(time+'.'+body).digest('hex');const response=await fetch(CALLBACK,{method:'POST',headers:{'Content-Type':'application/json','x-helux-timestamp':time,'x-helux-signature':signature},body,signal:AbortSignal.timeout(15000)});saved=await response.json();if(!response.ok||!saved.scheduled||!saved.callback?.id)throw Error('Callback save not confirmed');}
     await update(source.action_id,{result:{callback_save_pending:false,callback_schedule:{scheduled:true,job_id:saved.callback.id,due_at:saved.callback.due_at,timezone:proposal.timezone,simulated:!!saved.simulated},next_action:'Daisy: requested callback '+proposal.label}});
-   }catch(e){await update(source.action_id,{result:{callback_save_pending:false,callback_save_failed:true,needs_review:true,next_action:'Callback scheduling failed; review the client request '+words}}).catch(()=>{});console.error('Requested callback save pending review',e.message);}})();
+    if(proposal.briefReply&&!closed)requestResponse({scriptLine:proposal.briefReply});
+   }catch(e){await update(source.action_id,{result:{callback_save_pending:false,callback_save_failed:true,needs_review:true,next_action:'Callback scheduling failed; review the client request '+words}}).catch(()=>{});console.error('Requested callback save pending review',e.message);if(proposal.briefReply&&!closed)requestResponse({scriptLine:'I couldn’t save that callback. Drive safe.'});}})();
   }
   async function beginRelativeCallback(words){if(!(liveConversation?.snapshot()||c.transcript).some(t=>t.role==='client'&&t.text===words))return false;const proposal=callbackRequest(words,c.payload);if(!proposal||proposal.missing)return false;await acceptRequestedCallback(proposal,words);return true;}
   function cancelLiveDecision(){if(!pendingLiveDecision)return;const pending=pendingLiveDecision;pendingLiveDecision=null;clearTimeout(pending.timer);pending.resolve(null);}
@@ -517,16 +518,30 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
     if(e.type==='input_audio_buffer.speech_started'){silenceWatch?.activity();cancelLiveDecision();clientSpeaking=true;clearTimeout(replyHoldTimer);if(speechBlock&&speechBlock.audioSent){speechBlock.interrupted=true;toTwilio({event:'clear',streamSid});}clearTimeout(identityFragmentTimer);cancelPresence();cancelEmailWait();cancelOpeningWait();if(guidedStage==='opening_wait')openingClientStarted=true;}
     if(e.type==='input_audio_buffer.speech_started'&&active&&!finishing){audioGate.block();if(!noticeDelivered)noticeInterrupted=true;toTwilio({event:'clear',streamSid});}
     if(e.type==='conversation.item.input_audio_transcription.completed'){if(programPolicy.spanish(e.transcript))programContext.language='es';e.transcript=programPolicy.redactCaller(e.transcript);silenceWatch?.activity();if(transcriptionArtifact(e.transcript))return;const turnId=e.item_id||e.event_id;if(turnId&&clientTurnsSeen.has(turnId))return;if(turnId)clientTurnsSeen.add(turnId);cancelLiveDecision();clearTimeout(identityFragmentTimer);cancelPresence();cancelEmailWait();cancelOpeningWait();if(c.payload.call_mode==='saved_script_phone'&&!c.payload.first_name&&['identity','identity_after_amount'].includes(guidedStage)){const given=String(e.transcript).trim().match(/^(?:(?:my name is|this is|i am|i’m|i'm|it’s|it's)\s+)?([A-Za-z][A-Za-z'-]{1,30})(?:\s+speaking)?[.! ]*$/i);if(given&&!/^(?:yes|yeah|yup|no|nope|hello|hi|what|huh|sorry|okay|ok|sure|speaking|the|this|that|uh|um|him|her|he|she)$/i.test(given[1]))c.payload.first_name=given[1];}persist('client',e.transcript,e.item_id||e.event_id);clientTurn++;questionAskedSinceClient=false;
+ const immediateExit=clientExitTurn(e.transcript);if(immediateExit&&!finishing){relativeCallback=null;pendingCallback=null;await finishClientRequestedCall(e.transcript,immediateExit.finishOutcome,immediateExit.finishReason,immediateExit.finishOutcome==='stop'?programPolicy.stopRequest(e.transcript,programContext.language)?.text:null);return;}
  if(!rehearsal&&!finishing&&/^DPA Help Center$/i.test(resolveCallerSettings(c.payload.caller_settings).company_name)
-   &&requestsDougTransfer(e.transcript)){await handoffToDoug();return;}
- const immediateExit=clientExitTurn(e.transcript);if(immediateExit&&!finishing){relativeCallback=null;pendingCallback=null;await finishClientRequestedCall(e.transcript,immediateExit.finishOutcome,immediateExit.finishReason);return;}
+   &&!programPolicy.directAnswer(e.transcript,{language:programContext.language})&&requestsDougTransfer(e.transcript)){await handoffToDoug();return;}
  if(!finishing){
   const intent=programPolicy.programIntent(e.transcript);
   programContext.state=programPolicy.callerPlace(e.transcript)?.state||programContext.state||leadState(c.payload);
   if(programContext.state)c.payload.state=programContext.state;
-  if(intent||e.transcript==='[Private financial details omitted]'){
+  const driving=programPolicy.drivingCallback(e.transcript);
+  if(driving){
+   const proposal=callbackRequest(e.transcript,c.payload);
+   if(proposal&&!proposal.missing){await acceptRequestedCallback(proposal,e.transcript);return;}
+  }
+  const websiteRequest=Object.keys(c.payload.preparation_context?.original_form?.answers||{}).length>0||
+    /website|online (?:form|request)/i.test(c.payload.lead_source||'');
+  const direct=programPolicy.directAnswer(e.transcript,{...programContext,websiteRequest});
+  const early=['identity','identity_confirm','opening_wait','identity_introduced','identity_availability','opening_explained'].includes(guidedStage);
+  if(direct&&early){
+   const resume=programContext.language==='es'?'¿Es buen momento para hablar?':'Is now a good time?';
+   guidedStage='identity_introduced';c.payload.daisy_introduced=true;
+   requestResponse({scriptLine:programPolicy.spokenAnswer(direct,resume)});return;
+  }
+  if(intent||direct||e.transcript==='[Private financial details omitted]'){
    const turn=clientTurn,pending=presenceQuestion||guidedScriptLine;
-   const answer=intent?await programPolicy.programTurn(e.transcript,programContext,heluxKey):programPolicy.TEAM;
+   const answer=direct||(intent?await programPolicy.programTurn(e.transcript,programContext,heluxKey):programPolicy.TEAM);
    if(turn===clientTurn&&!closed&&!finishing&&answer){
     questionAskedSinceClient=false;
     const resume=['login','email_login'].includes(guidedStage)?programPolicy.LOGIN_CHECK[programContext.language]:
@@ -534,6 +549,9 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
     requestResponse({scriptLine:programPolicy.spokenAnswer(answer,resume)});
    }
    return;
+  }
+  if(early&&programPolicy.isQuestion(e.transcript)&&!/\b(?:call|ring).{0,25}back|callback/i.test(e.transcript)){
+   requestResponse({instructions:'Answer their actual question in one or two short sentences before any script. Do not pitch, ask for their name again, or share private form details. If the question is unclear, ask one focused clarifying question.'});return;
   }
  }
  if(!finishing&&['login','email_login'].includes(guidedStage)&&programPolicy.isQuestion(e.transcript)){

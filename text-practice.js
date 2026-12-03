@@ -1,6 +1,6 @@
 'use strict';
 const WebSocket=require('ws');
-const {REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,spanish,isQuestion,LOGIN_CHECK,loginQuestion,signedIn,inboundNext,callerPlace,answerTooLong,spokenAnswer}=require('./program-policy');
+const {REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,spanish,isQuestion,LOGIN_CHECK,loginQuestion,signedIn,inboundNext,callerPlace,answerTooLong,spokenAnswer,directAnswer,stopRequest,callerName,nameQuestion,drivingCallback}=require('./program-policy');
 const {requestsDougTransfer,inDougBusinessHours,CALLBACK_LINE}=require('./doug-transfer');
 
 const examples={
@@ -95,12 +95,16 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
     const reply=(text,extras={})=>res.json({...base,text,actions:[],...extras});
     if(!history.length)return reply(opening(payload));
     if(last?.role!=='user')return res.status(422).json({error:'Send a test caller message'});
-    if(requestsDougTransfer(last.text)){
+    const stop=stopRequest(last.text,language);
+    if(stop)return reply(stop.text,{actions:['would record the contact stop','would close the call'],ended:true});
+    const driving=outbound&&drivingCallback(last.text);
+    if(driving)return reply(driving.text,{actions:['would book a callback '+driving.label,'would close the call'],ended:true});
+    if(!directAnswer(last.text,{language})&&requestsDougTransfer(last.text)){
       const transfer=inDougBusinessHours();
       return reply(language==='es'?(transfer?'Un momento, voy a ver si Doug está disponible.':'Doug no está disponible ahora. ¿Qué día y hora le convienen para que le llamemos?'):(transfer?'One moment, I’m going to see if Doug is available.':CALLBACK_LINE),
         {actions:[transfer?'would transfer to Doug':'would offer a callback for Doug'],ended:transfer});
     }
-    if(/\b(?:stop calling|do not call|wrong number|take me off)\b/i.test(last.text))
+    if(/\bwrong number\b/i.test(last.text))
       return reply(language==='es'?'Entendido. Hasta luego.':'Understood. Goodbye.',{actions:['would record the contact stop','would close the call'],ended:true});
     try{
       const words=last.text;
@@ -115,18 +119,29 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
         Object.values(LOGIN_CHECK).some(line=>previous.endsWith(line))||
         /\b(?:sign.in|log.in|inicio de sesi[oó]n|iniciar sesi[oó]n)\b/i.test(previous)&&/\b(?:email|correo|link|enlace)\b/i.test(previous));
       const loginConfirmed=login&&signedIn(words,Object.values(LOGIN_CHECK).some(line=>previous.endsWith(line)));
-      const next=!outbound&&inboundNext(previous,state,language,callerHistory[0]?.text);
+      const latestName=!outbound&&callerName(words,{expected:callerHistory.length===1||nameQuestion(previous)});
+      const answeredName=!outbound&&(latestName||history.some((item,i)=>item.role==='user'&&callerName(item.text,{expected:i===1||nameQuestion(history[i-1]?.text)})));
+      const phoneCheck=language==='es'?'¿Es correcto el número desde el que llama?':'Is the number you’re calling from correct?';
+      let next=!outbound&&inboundNext(previous,state,language,callerHistory[0]?.text);
+      if(latestName&&nameQuestion(previous)||answeredName&&nameQuestion(next))next=phoneCheck;
+      const nameAction=latestName?['would save the caller’s name']:[];
+      const direct=directAnswer(words,{language,state,websiteRequest:outbound});
+      const outboundOpening=outbound&&['identity','identity_confirm','opening_wait','identity_introduced','identity_availability','opening_explained'].includes(stage);
       const asksSpanish=language==='es'&&/\b(?:habl(?:a|as) espa[nñ]ol|podemos hablar en espa[nñ]ol)\b/i.test(words);
-      const answer=program?await programTurn(words,context,heluxKey):login&&isQuestion(words)?loginQuestion(words,language):null;
+      const answer=direct||(program?await programTurn(words,context,heluxKey):login&&isQuestion(words)?loginQuestion(words,language):null);
+      if(direct&&outboundOpening){
+        return reply(spokenAnswer(direct,language==='es'?'¿Es buen momento para hablar?':'Is now a good time?'),{stage:'identity_introduced'});
+      }
+      if(direct&&!outbound&&!next&&nameQuestion(previous)&&!answeredName)next=pending;
       if(login&&!loginConfirmed){
         if(answer||!isQuestion(words))return reply([answer,LOGIN_CHECK[language]].filter(Boolean).join(' '),{program_questions:context.questions});
-      }else if(next&&(!isQuestion(words)||answer||asksSpanish)){
-        return reply([answer||(asksSpanish?'Sí, podemos hablar en español.':null),next].filter(Boolean).join(' '),{program_questions:context.questions});
+      }else if(next&&(!isQuestion(words)||answer||asksSpanish||latestName)){
+        return reply([answer||(asksSpanish?'Sí, podemos hablar en español.':null),next].filter(Boolean).join(' '),{program_questions:context.questions,actions:nameAction});
       }
       const turn=answer?null:stageTurn?.(stage,loginConfirmed&&/^(?:yes|yeah|yep|s[ií])[,!. ]*$/i.test(words.trim())?'I signed in':words,{...payload,state:state||payload.state});
       const actions=turn?.resendWelcome||turn?.autoWelcome?['would send the PREPHUB welcome email']:[];
       if(turn?.finishOutcome)actions.push('would close and save the call');
-      if(turn?.scriptLine&&!blocksSpeech(turn.scriptLine)&&language==='en')
+      if(turn?.scriptLine&&!blocksSpeech(turn.scriptLine)&&language==='en'&&!isQuestion(words))
         return reply(turn.scriptLine,{stage:turn.stage,actions,ended:!!turn.finishOutcome});
       let directive=turn?.instructions||'Continue with the next approved step.';
       if(answer){
@@ -137,11 +152,12 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
         }else directive='Start with this verified answer exactly: '+JSON.stringify(answer)+
           '. Then continue the next safe line in the existing inbound script, using the state already stated. Do not repeat the prior question or add a new question.';
       }else if(turn?.scriptLine&&!blocksSpeech(turn.scriptLine)){
-        directive='Translate this approved spoken line faithfully into Spanish, then stop: '+JSON.stringify(turn.scriptLine);
+        directive=(isQuestion(words)?'Answer the caller’s actual question first in at most two short sentences, then continue with this script line only if applicable: ':
+          'Translate this approved spoken line faithfully into Spanish, then stop: ')+JSON.stringify(turn.scriptLine);
       }else if(login&&isQuestion(words)){
         directive='Answer the actual question briefly using verified PREPHUB facts, then end with this exact confirmation question: '+JSON.stringify(LOGIN_CHECK[language])+'. Never ask for a password or one-time code.';
       }
-      const prompt=instructions(payload)+'\n'+POLICY+
+      const prompt=instructions(payload)+'\n'+POLICY+(answeredName?'\nThe caller already gave their name. Never ask for it again.':'')+
         '\nThis is a TEST. Render the same caller-facing dialogue as text. Tool results are simulations. Do not say a real action ran. '+
         (language==='es'?'Use only Spanish for every remaining turn. ':'')+
         (state?'The caller has indicated this state: '+state+'. Do not ask again. ':'')+directive;
