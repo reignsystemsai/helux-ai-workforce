@@ -415,7 +415,7 @@ test('Doug handoff disconnects Daisy without completing the Twilio call',async()
  const {socket,ai}=await liveSession(f);
  try {
   await event(ai,{type:'session.updated'});
-  await event(ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'handoff',transcript:'Put Doug on the phone.'});
+  await event(ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'handoff',transcript:"Yeah, I'm still planning to buy, but put Doug on the phone."});
   assert.equal(ai.readyState,3);
   assert.equal(socket.readyState,1);
   assert.equal(f.counts.hangups,undefined);

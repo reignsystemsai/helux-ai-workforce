@@ -1,7 +1,7 @@
 'use strict';
 const WebSocket=require('ws');
 const {REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,spanish,isQuestion,LOGIN_CHECK,loginQuestion,signedIn,inboundNext,callerPlace,answerTooLong,spokenAnswer,directAnswer,stopRequest,callerName,nameQuestion,drivingCallback,signedInTaxes,availabilityAsked}=require('./program-policy');
-const {requestsDougTransfer,inDougBusinessHours,CALLBACK_LINE}=require('./doug-transfer');
+const {requestsDougTransfer,inDougBusinessHours,TRANSFER_LINE,CALLBACK_LINE,CALLBACK_LINE_ES}=require('./doug-transfer');
 
 const examples={
   get_prephub_status:'would check the caller’s PREPHUB status',
@@ -97,13 +97,21 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
     if(last?.role!=='user')return res.status(422).json({error:'Send a test caller message'});
     const stop=stopRequest(last.text,language);
     if(stop)return reply(stop.text,{actions:['would record the contact stop','would close the call'],ended:true});
+    if(requestsDougTransfer(last.text)){
+      const transfer=inDougBusinessHours();
+      return reply(language==='es'?(transfer?'Un momento, voy a ver si Doug está disponible.':CALLBACK_LINE_ES):(transfer?TRANSFER_LINE:CALLBACK_LINE),
+        {actions:[transfer?'would transfer to Doug':'would offer a callback for Doug'],stage:transfer?stage:'doug_callback',ended:transfer});
+    }
+    if(stage==='doug_callback'){
+      if(/\b(?:no thanks|no thank you|never mind|no gracias)\b/i.test(last.text))
+        return reply(language==='es'?'Entendido. Que tenga un buen día.':'No problem. Have a good day.',{ended:true});
+      if(/\b(?:[0-9]{1,2}(?::[0-9]{2})?\s*[ap]\.?m\.?|noon|mediodía)\b/i.test(last.text))
+        return reply(language==='es'?'Anoté la hora para que Doug le llame. Gracias.':"I've noted that time for Doug to call. Thank you.",
+          {actions:['would validate business hours and book the selected time for Doug'],ended:true});
+      return reply(language==='es'?'¿A qué hora le conviene que Doug le llame?':'What time works for Doug to call? Please include AM or PM.');
+    }
     const driving=outbound&&drivingCallback(last.text);
     if(driving)return reply(driving.text,{actions:['would book a callback '+driving.label,'would close the call'],ended:true});
-    if(!directAnswer(last.text,{language})&&requestsDougTransfer(last.text)){
-      const transfer=inDougBusinessHours();
-      return reply(language==='es'?(transfer?'Un momento, voy a ver si Doug está disponible.':'Doug no está disponible ahora. ¿Qué día y hora le convienen para que le llamemos?'):(transfer?'One moment, I’m going to see if Doug is available.':CALLBACK_LINE),
-        {actions:[transfer?'would transfer to Doug':'would offer a callback for Doug'],ended:transfer});
-    }
     if(/\bwrong number\b/i.test(last.text))
       return reply(language==='es'?'Entendido. Hasta luego.':'Understood. Goodbye.',{actions:['would record the contact stop','would close the call'],ended:true});
     try{
