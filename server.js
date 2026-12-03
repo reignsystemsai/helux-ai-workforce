@@ -1,4 +1,5 @@
 const express = require("express");
+const programPolicy = require("./program-policy");
 const http = require("http");
 const { randomUUID, createHash, createHmac } = require("crypto");
 const { Pool } = require("pg");
@@ -210,6 +211,7 @@ function inlineRequestsProhibitedInformation(value) {
 }
 
 function guardAssistantOutput(value) {
+  if(programPolicy.blocksSpeech(value))return {allowed:false,code:"DPA_PROGRAM_POLICY",replacement:programPolicy.TEAM};
   if (inlineAssistantRateViolation(value)) return { allowed: false, code: "INTEREST_RATE_POLICY", replacement: interestRateResponse() };
   if (inlineRequestsProhibitedInformation(value)) return { allowed: false, code: "SENSITIVE_INFORMATION_REQUEST", replacement: "I don't need that sensitive information. Let's continue with the non-sensitive information needed for your DPA next step." };
   return { allowed: true, code: null, replacement: null };
@@ -4996,6 +4998,7 @@ async function trackSmsMessage(callId, message, messageType) {
 }
 
 async function executeDougTool(call, name, args, sessionCallPhase) {
+  if(name==="calculate_preliminary_dti")return {success:false,error:programPolicy.TEAM};
   const safeArgs = args && typeof args === "object" ? args : {};
   const permittedWaitingEnd =
     name === "mark_contact_restriction" ||
@@ -5181,8 +5184,8 @@ async function executeDougTool(call, name, args, sessionCallPhase) {
 
     const resourceType = cleanText(safeArgs.resource_type, 50);
     const resource = DAISY_RESOURCE_LIBRARY[resourceType];
-    if (!resource) {
-      return { success: false, error: "Unsupported resource type." };
+    if (!resource || !programPolicy.isDpaLink(resource.url)) {
+      return { success: false, error: "Only DPA Help Center links are available." };
     }
 
     try {
@@ -6497,11 +6500,21 @@ return true;
     responseReminderCount = 0;
   }
 
+  const programContext={questions:0,state:null};
   async function processCompletedCustomerTranscript(
     transcript,
     beganWhileAssistantSpeaking = false
   ) {
     if (currentCallIsTerminal()) return;
+    const intent=programPolicy.programIntent(transcript);
+    programContext.state=programPolicy.stateOf(transcript)||programContext.state||programPolicy.stateOf(call?.payload?.state);
+    if(intent||transcript==='[Private financial details omitted]'){
+      const pending=pendingQuestionText;
+      const answer=intent?await programPolicy.programTurn(transcript,programContext,HELUX_API_KEY):programPolicy.TEAM;
+      if(!currentCallIsTerminal()&&answer)requestAssistantResponse({allowWhileAwaiting:true,queueIfBusy:true,
+        response:{instructions:'Say exactly: '+JSON.stringify(answer+(pending&&!programPolicy.blocksSpeech(pending)&&!answer.endsWith('?')?' '+pending:''))+' Then listen.'}});
+      return;
+    }
     logCustomerResponseState(call.call_id, {
       ...currentQuestionState(),
       awaiting_customer_response: awaitingCustomerResponse,
@@ -7006,7 +7019,7 @@ const finalClosing =
         model: OPENAI_REALTIME_MODEL,
         voice: OPENAI_VOICE,
         transcriptionModel: OPENAI_TRANSCRIPTION_MODEL,
-        instructions: buildDouglasDaisyInstructions(call, sessionCallPhase),
+        instructions: programPolicy.POLICY+"\n\n"+buildDouglasDaisyInstructions(call, sessionCallPhase),
         tools: REALTIME_TOOLS
       });
 
@@ -7243,6 +7256,7 @@ const finalClosing =
           event.type ===
           "conversation.item.input_audio_transcription.completed"
         ) {
+          event.transcript=programPolicy.redactCaller(event.transcript);
           await appendTranscript(call.call_id, "lead", event.transcript);
           const turnKey = String(
             event.item_id ||
