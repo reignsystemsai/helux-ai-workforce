@@ -1,4 +1,4 @@
-const {requestsDougTransfer, dougTransferNumber, inDougBusinessHours, transferStatus, dialDoug, finishTransfer, CALLBACK_LINE}=require("./doug-transfer");
+const {requestsDougTransfer, dougTransferNumber, inDougBusinessHours, transferStatus, transferAnswered, dialDoug, finishTransfer, CALLBACK_LINE}=require("./doug-transfer");
 const {accessReply}=require('./access-replies');
 const {callbackFlow,zipZone}=require('./callback-flow');
 const {taxIntakeTurn}=require('./tax-intake');
@@ -260,7 +260,7 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
 
  const valid=(req,c)=>c&&req.query.token===c.stream_token&&(!req.body.CallSid||!c.call_sid||req.body.CallSid===c.call_sid)&&twilio.validateRequest(authToken,req.get('x-twilio-signature')||'',publicBaseUrl+req.originalUrl,req.body);
  const route=(c,name)=>`${publicBaseUrl}/api/v1/manager/${name}?action_id=${c.action_id}&token=${c.stream_token}`;
- app.get('/api/v1/manager/build',(_,res)=>res.json({revision:'20261202-doug-handoff-v2',doug_handoff_configured:Boolean(dougTransferNumber(process.env.DOUG_TRANSFER_PHONE_NUMBER,fromNumber))}));
+ app.get('/api/v1/manager/build',(_,res)=>res.json({revision:'20261202-doug-handoff-v3',doug_handoff_configured:Boolean(dougTransferNumber(process.env.DOUG_TRANSFER_PHONE_NUMBER,fromNumber))}));
  app.get('/api/v1/manager/capabilities',authenticateHelux,async(req,res)=>{try{await ready();res.json({ok:true,version:12,live_call_transcript:true,owner_managed_recording:true,direct_number_calls:true,guided_opening_turns:true,objective_conversations:true,preparation_script_coverage:true,managed_caller_settings:true,recording_notice_and_continuation:true,exact_script_text:true,call_reconciliation:true,owner_authorization_supported:true,dynamic_calls:true,outbound_enabled:enabled(),voice,model,transcripts:true,recordings:'Explicit customer consent starts recording',configured:!!(openaiKey&&fromNumber&&authToken&&accountSid&&heluxKey)});}catch{res.status(503).json({error:'Manager call storage is unavailable'});}});
  app.post('/api/v1/manager/calls',authenticateHelux,async(req,res)=>{try{if(!enabled())return res.status(409).json({error:'Manager calls disabled'});if(!(openaiKey&&fromNumber&&authToken&&accountSid&&heluxKey))return res.status(503).json({error:'Manager call provider credentials are not configured'});if(!validRequest(req.body))return res.status(422).json({error:'Resolved recipient, permission and complete approved call brief required'});await ready();const p={...cleanCallerPayload(req.body),disconnect_recovery_policy:1},inserted=await pool.query('insert into daisy_manager_calls(action_id,stream_token,payload) values($1,$2,$3::jsonb) on conflict(action_id) do nothing returning action_id',[p.action_id,randomUUID(),JSON.stringify(p)]);const c=await get(p.action_id);if(!inserted.rows.length)return res.status(c.call_sid?200:409).json({ok:!!c.call_sid,duplicate:true,call_sid:c.call_sid,status:c.status,error:c.call_sid?undefined:'Prior dispatch unconfirmed; reconcile before retrying'});let digits=String(p.phone).replace(/\D/g,'');if(digits.length===10&&!String(p.phone).startsWith('+'))digits='1'+digits;try{const call=await twilioClient.calls.create({to:'+'+digits,from:fromNumber,url:route(c,'voice'),method:'POST',statusCallback:route(c,'status'),statusCallbackMethod:'POST',statusCallbackEvent:['initiated','ringing','answered','completed'],timeout:25,timeLimit:CALL_TIME_LIMIT_SECONDS});await pool.query("update daisy_manager_calls set call_sid=$2,status=case when status='claiming' then $3 else status end,updated_at=now() where action_id=$1",[c.action_id,call.sid,call.status]);await report(c.action_id).catch(e=>console.error('Manager CRM sync pending',e.message));res.json({ok:true,call_sid:call.sid,status:call.status});}catch(e){const code=Number.isInteger(e?.code)?e.code:null,providerRejected=Number(e?.status)>=400&&Number(e?.status)<500;const hints={21215:'The calling account does not have permission to call this destination. Check Twilio Voice geographic permissions.',21211:'The destination phone number is invalid.',21608:'The destination number must be verified on this Twilio trial account.',20003:'The calling provider rejected its configured credentials.'};const error=providerRejected?'Call rejected by Twilio'+(code?' (code '+code+')':'')+'. '+(hints[code]||'Check the provider error for this destination.'):'Dispatch unconfirmed; verify provider before retrying';await update(c.action_id,{status:providerRejected?'failed':'unconfirmed',result:{summary:error,provider_error_code:code,dispatch_rejected:providerRejected}});res.status(502).json({error,provider_error_code:code,dispatch_rejected:providerRejected});}}catch(e){console.error('Manager call request failed',e.message);res.status(500).json({error:'Manager call request failed'});}});
  app.post('/api/v1/manager/calls/:id/stop',authenticateHelux,async(req,res)=>{try{await ready();let c=await get(req.params.id);if(!c)return res.sendStatus(404);if(!c.call_sid)return res.status(409).json({error:'No provider call ID is available; dispatch must be reconciled before confirming hang-up'});const provider=twilioClient.calls(c.call_sid);const live=typeof provider.fetch==='function'?await provider.fetch():c;if(!terminal(live.status)){const stopped=await provider.update({status:['queued','ringing','initiated'].includes(live.status)?'canceled':'completed'});if(!terminal(stopped.status))return res.status(409).json({error:'Provider has not confirmed the call ended'});await update(c.action_id,{status:stopped.status,result:{owner_ended_call:true}});}else await update(c.action_id,{status:live.status});await report(c.action_id).catch(e=>console.error('Owner hang-up CRM sync pending',e.message));c=await get(c.action_id);res.json({ok:true,action_id:c.action_id,call_sid:c.call_sid,status:c.status,transcript:c.transcript,result:c.result,provider_updated_at:c.updated_at});}catch(e){console.error('Owner hang-up failed',e.message);res.status(502).json({error:'Hang-up could not be confirmed; the call is not marked ended'});}});
@@ -268,6 +268,21 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
  app.get('/api/v1/manager/calls/:id',authenticateHelux,async(req,res)=>{try{await ready();let c=await get(req.params.id);if(!c)return res.sendStatus(404);try{c=await reconcile(c.action_id);}catch(e){console.error('Manager call reconciliation pending',e.message);}res.json({ok:true,action_id:c.action_id,call_sid:c.call_sid,status:c.status,transcript:c.transcript,result:c.result,recording_available:c.recording_status==='completed',recording_status:c.recording_status,sync_error:c.sync_error||null});}catch{res.sendStatus(503);}});
  app.get('/api/v1/manager/calls/:id/recording',authenticateHelux,async(req,res)=>{try{await ready();const c=await get(req.params.id);if(!c||c.recording_status!=='completed'||!/^RE[a-f0-9]{32}$/i.test(c.recording_sid||''))return res.sendStatus(404);const r=await fetch(`https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Recordings/${c.recording_sid}.mp3`,{headers:{Authorization:'Basic '+Buffer.from(accountSid+':'+authToken).toString('base64')},signal:AbortSignal.timeout(15000)});if(!r.ok)return res.sendStatus(502);res.set('Cache-Control','no-store').type('audio/mpeg').send(Buffer.from(await r.arrayBuffer()));}catch{res.sendStatus(503);}});
  app.post('/api/v1/manager/voice',async(req,res)=>{try{await ready();const c=await get(req.query.action_id);if(!valid(req,c))return res.sendStatus(403);if(!c.call_sid)await update(c.action_id,{call_sid:req.body.CallSid});const r=new twilio.twiml.VoiceResponse(),stream=r.connect().stream({url:publicBaseUrl.replace(/^http/,'ws')+'/api/v1/manager/media'});stream.parameter({name:'action_id',value:c.action_id});stream.parameter({name:'token',value:c.stream_token});res.type('text/xml').send(r.toString());}catch{res.sendStatus(500);}});
+ app.post('/api/v1/manager/doug-answered',async(req,res)=>{
+  try {
+   await ready();
+   const c=await get(req.query.action_id);
+   if(!c?.result?.doug_handoff_requested||req.query.token!==c.stream_token||
+      !twilio.validateRequest(authToken,req.get('x-twilio-signature')||'',publicBaseUrl+req.originalUrl,req.body))return res.sendStatus(403);
+   const answered=transferAnswered(req.body,c.call_sid);
+   if(!answered)return res.sendStatus(403);
+   if(!c.result.doug_transfer_answered_at)await update(c.action_id,{
+    result:{doug_transfer_answered_at:answered.at,doug_transfer_leg_sid:answered.leg}
+   });
+   res.sendStatus(204);
+   void report(c.action_id).catch(error=>console.error("Doug answer log sync pending",error.message));
+  }catch{if(!res.headersSent)res.sendStatus(500);}
+ });
  app.post('/api/v1/manager/doug-transfer',async(req,res)=>{
   try {
    await ready();
@@ -326,6 +341,7 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
     doug_transfer_status:status,summary:"Client requested to speak with Doug.",next_action:"Follow up on Doug handoff request."}});
    if(status==="dialing"&&c.call_sid) {
     dougMediaRedirecting=true;
+    const droppedAt = new Date().toISOString();
     finishing=true;
     normalEndCalls.add(c.action_id);
     silenceWatch?.stop();
@@ -333,7 +349,7 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
     if(active)send({type:"response.cancel"});
     try {
      await twilioClient.calls(c.call_sid).update({
-      twiml:dialDoug(new twilio.twiml.VoiceResponse(),{target,callerId:fromNumber,action:route(c,"doug-transfer")})
+      twiml:dialDoug(new twilio.twiml.VoiceResponse(),{target,callerId:fromNumber,action:route(c,"doug-transfer"),answerCallback:route(c,"doug-answered")})
      });
     } catch {
      dougMediaRedirecting=false;
@@ -346,6 +362,7 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
      clearTimeout(callLimitTimer);
      // Twilio keeps both human legs connected after Daisy's audio session leaves.
      if(ai?.readyState===WebSocket.OPEN)ai.close(1000,"Transferred to Doug");
+     await update(c.action_id,{result:{daisy_dropped_at:droppedAt}});
      return;
     }
    }

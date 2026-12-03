@@ -52,9 +52,18 @@ function transferStatus(body) {
   };
 }
 
-function dialDoug(response, {target, callerId, action}) {
+function transferAnswered(body, parentSid) {
+  if (!parentSid || body.ParentCallSid !== parentSid || body.CallStatus !== "in-progress" ||
+      !/^CA[0-9a-f]{32}$/i.test(body.CallSid || "") || body.CallSid === parentSid) return null;
+  const timestamp = Date.parse(body.Timestamp);
+  return {at: new Date(Number.isFinite(timestamp) ? timestamp : Date.now()).toISOString(), leg: body.CallSid};
+}
+
+function dialDoug(response, {target, callerId, action, answerCallback}) {
   response.say(TRANSFER_LINE);
-  response.dial({callerId, answerOnBridge: true, timeout: 20, action, method: "POST"}).number(target);
+  const dial = response.dial({callerId, answerOnBridge: true, timeout: 20, action, method: "POST"});
+  if (answerCallback) dial.number({statusCallback:answerCallback,statusCallbackMethod:"POST",statusCallbackEvent:["answered"]},target);
+  else dial.number(target);
   return response.toString();
 }
 
@@ -69,5 +78,5 @@ function finishTransfer(response, result, fallbackNumber) {
 
 module.exports = {
   requestsDougTransfer, dougTransferNumber, inDougBusinessHours,
-  transferStatus, dialDoug, finishTransfer, TRANSFER_LINE, CALLBACK_LINE
+  transferStatus, transferAnswered, dialDoug, finishTransfer, TRANSFER_LINE, CALLBACK_LINE
 };
