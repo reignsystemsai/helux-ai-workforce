@@ -1,4 +1,6 @@
 'use strict';
+const {GUIDANCE,isReengagement,outboundTurn,unrepeatedLine}=require('./outbound-conversation');
+const {contradictsPurchaseState}=require('./outbound-dispatch-gate');
 const WebSocket=require('ws');
 const {REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,spanish,isQuestion,LOGIN_CHECK,loginQuestion,signedIn,inboundNext,callerPlace,answerTooLong,spokenAnswer,directAnswer,stopRequest,callerName,nameQuestion,drivingCallback,signedInTaxes,availabilityAsked}=require('./program-policy');
 const {requestsDougTransfer,inDougBusinessHours,TRANSFER_LINE,CALLBACK_LINE,CALLBACK_LINE_ES}=require('./doug-transfer');
@@ -92,11 +94,11 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
     const stage=body.stage||'identity';
     const language=(Array.isArray(body.history)?body.history:[]).some(turn=>turn?.role==='user'&&spanish(turn.text))?'es':'en';
     const base={ok:true,test_only:true,revision:REVISION,mode,model,stage};
-    const reply=(text,extras={})=>res.json({...base,text,actions:[],...extras});
+    const reply=(text,extras={})=>res.json({...base,text:outbound?(unrepeatedLine(text,history)||'I can help with the next step whenever you’re ready.'):text,actions:[],...extras});
     if(!history.length)return reply(opening(payload));
     if(last?.role!=='user')return res.status(422).json({error:'Send a test caller message'});
     const stop=stopRequest(last.text,language);
-    if(stop)return reply(stop.text,{actions:['would record the contact stop','would close the call'],ended:true});
+    if(stop&&(!outbound||stop.explicit||!contradictsPurchaseState(last.text)))return reply(stop.text,{actions:['would record the contact stop','would close the call'],ended:true});
     if(requestsDougTransfer(last.text)){
       const transfer=inDougBusinessHours();
       return reply(language==='es'?(transfer?'Un momento, voy a ver si Doug está disponible.':CALLBACK_LINE_ES):(transfer?TRANSFER_LINE:CALLBACK_LINE),
@@ -116,6 +118,10 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
       return reply(language==='es'?'Entendido. Hasta luego.':'Understood. Goodbye.',{actions:['would record the contact stop','would close the call'],ended:true});
     try{
       const words=last.text;
+      if(outbound){
+        const turn=outboundTurn({words,history,payload,stage,identified:!['identity','identity_confirm','opening_wait','identity_introduced','identity_availability','opening_explained'].includes(stage),language});
+        if(turn)return reply(turn.line,{stage:turn.stage,actions:[...(turn.note?['would note the caller’s update']:[]),...(turn.action?[turn.action]:[])],ended:!!turn.close});
+      }
       const callerHistory=history.filter(item=>item.role==='user');
       const state=[...callerHistory].reverse().map(item=>callerPlace(item.text)?.state).find(Boolean)||
         stateOf(payload.state)||stateOf(payload.preparation_context?.intake?.state)||stateOf(payload.preparation_context?.intake?.zip)||stateOf(words);
@@ -146,7 +152,7 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
         return reply(spokenAnswer(direct,availabilityAsked(previous)?null:language==='es'?'¿Es buen momento para hablar?':'Is now a good time?'),{stage:'identity_introduced'});
       }
       if(direct&&!outbound&&!next&&nameQuestion(previous)&&!answeredName)next=pending;
-      if(login&&!loginConfirmed){
+      if(login&&!loginConfirmed&&(!outbound||!isReengagement(payload))){
         if(answer||!isQuestion(words))return reply([answer,LOGIN_CHECK[language]].filter(Boolean).join(' '),{program_questions:context.questions});
       }else if(next&&(!isQuestion(words)||answer||asksSpanish||latestName)){
         return reply([answer||(asksSpanish?'Sí, podemos hablar en español.':null),next].filter(Boolean).join(' '),{program_questions:context.questions,actions:nameAction});
@@ -156,11 +162,11 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
       if(turn?.finishOutcome)actions.push('would close and save the call');
       if(turn?.scriptLine&&!blocksSpeech(turn.scriptLine)&&language==='en'&&!isQuestion(words))
         return reply(turn.scriptLine,{stage:turn.stage,actions,ended:!!turn.finishOutcome});
-      let directive=turn?.instructions||'Continue with the next approved step.';
+      let directive=turn?.instructions||(outbound?GUIDANCE:'Continue with the next approved step.');
       if(answer){
         if(outbound||login){
           if(language==='en'||!pending||blocksSpeech(pending))
-            return reply(spokenAnswer(answer,language==='en'?pending:null),{program_questions:context.questions});
+            return reply(spokenAnswer(answer,language==='en'&&!isReengagement(payload)?pending:null),{program_questions:context.questions});
           directive='Say this answer, then translate and return to the same pending script question: '+JSON.stringify({answer,pending});
         }else directive='Start with this verified answer exactly: '+JSON.stringify(answer)+
           '. Then continue the next safe line in the existing inbound script, using the state already stated. Do not repeat the prior question or add a new question.';
