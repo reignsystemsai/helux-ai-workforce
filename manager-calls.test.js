@@ -518,7 +518,7 @@ test('a Florida correction asks for the purchase state and then uses Georgia',as
  const {ai,socket,c}=await liveSession(f);
  try{
   await event(ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'wrong-state',transcript:"I don't live in Florida."});
-  assert.match(ai.sent.filter(e=>e.type==='response.create').at(-1).response.instructions,/Which state are you planning to buy in/);
+  assert.match(ai.sent.filter(e=>e.type==='response.create').at(-1).response.instructions,/Which state are you looking to buy in/);
   assert.equal(c.result.outcome,undefined);
   await event(ai,{type:'response.done'});
   await event(ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'new-state',transcript:'Georgia'});
