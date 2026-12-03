@@ -7,7 +7,7 @@ function requestsDougTransfer(transcript) {
   const name = "(?:doug|douglas)(?: thompson)?";
   const person = "(?:a (?:real |live )?person|a human(?: being)?|someone else|somebody else)";
   const polite = "(?:(?:uh|um|hey daisy|please|hi|hello) )*";
-  return new RegExp(
+  const directRequest = new RegExp(
     "^" + polite + "(?:"
     + name + "|(?:real person|human|someone else)|"
     + "(?:(?:(?:can|could|may|would) (?:i|you) |(?:i (?:want|need|would like) to |i wanna |id like to ))?"
@@ -15,7 +15,15 @@ function requestsDougTransfer(transcript) {
     + "(?:" + name + "|" + person + ")"
     + "|(?:can you |could you |would you )?put " + name + " on the (?:phone|line)))"
     + "(?: now)?(?: please)?$"
-  ).test(words);
+  );
+  if (directRequest.test(words)) return true;
+  const clauses = String(transcript || "").toLowerCase().replace(/[’']/g, "")
+    .split(/[.!?;]+|,|\b(?:but|and|then)\b/);
+  return clauses.some(clause => {
+    const request = clause.replace(/[^a-z\s]/g, " ").replace(/\s+/g, " ").trim();
+    // In a compound utterance require an explicit request, rather than just the name.
+    return /\b(?:speak|talk|connect|transfer|put|get)\b/.test(request) && directRequest.test(request);
+  });
 }
 
 function inDougBusinessHours(date = new Date()) {
@@ -40,7 +48,9 @@ function dougTransferNumber(configured, businessLine, caller) {
 
 
 const TRANSFER_LINE = "One moment, I'm going to see if Doug is available.";
-const CALLBACK_LINE = "Doug isn't available right now. What day and time works for a callback?";
+const CALLBACK_LINE = "Doug's out of the office right now — what's a good time tomorrow for him to call you?";
+const CALLBACK_LINE_ES = "Doug no está en la oficina ahora. ¿A qué hora le conviene que le llame mañana?";
+const UNAVAILABLE_LINE = "I couldn't reach Doug. What day and time works for him to call you?";
 
 function transferStatus(body) {
   const status = String(body.DialCallStatus || "").toLowerCase();
@@ -80,5 +90,5 @@ function finishTransfer(response, result, fallbackNumber) {
 
 module.exports = {
   requestsDougTransfer, dougTransferNumber, inDougBusinessHours,
-  transferStatus, transferAnswered, dialDoug, finishTransfer, TRANSFER_LINE, CALLBACK_LINE
+  transferStatus, transferAnswered, dialDoug, finishTransfer, TRANSFER_LINE, CALLBACK_LINE, CALLBACK_LINE_ES, UNAVAILABLE_LINE
 };
