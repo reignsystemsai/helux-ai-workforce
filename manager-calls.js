@@ -522,17 +522,16 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
  const immediateExit=clientExitTurn(e.transcript);if(immediateExit&&!finishing){relativeCallback=null;pendingCallback=null;await finishClientRequestedCall(e.transcript,immediateExit.finishOutcome,immediateExit.finishReason);return;}
  if(!finishing){
   const intent=programPolicy.programIntent(e.transcript);
-  programContext.state=programPolicy.stateOf(e.transcript)||programContext.state||leadState(c.payload);
+  programContext.state=programPolicy.callerPlace(e.transcript)?.state||programContext.state||leadState(c.payload);
   if(programContext.state)c.payload.state=programContext.state;
   if(intent||e.transcript==='[Private financial details omitted]'){
    const turn=clientTurn,pending=presenceQuestion||guidedScriptLine;
-   if(intent==='program'&&programContext.questions<2&&programContext.state&&/\b(?:funding|still open|still available|fondos|abierto)\b/i.test(e.transcript))
-    requestResponse({scriptLine:'Let me look that up for you, just give me one moment.'});
    const answer=intent?await programPolicy.programTurn(e.transcript,programContext,heluxKey):programPolicy.TEAM;
    if(turn===clientTurn&&!closed&&!finishing&&answer){
     questionAskedSinceClient=false;
-    requestResponse({scriptLine:answer+(['login','email_login'].includes(guidedStage)?' '+programPolicy.LOGIN_CHECK[programContext.language]:
-      pending&&!programPolicy.blocksSpeech(pending)&&!answer.endsWith('?')?' '+pending:'')});
+    const resume=['login','email_login'].includes(guidedStage)?programPolicy.LOGIN_CHECK[programContext.language]:
+      pending?.match(/[^.!?]*\?\s*$/)?.[0]?.trim();
+    requestResponse({scriptLine:programPolicy.spokenAnswer(answer,resume)});
    }
    return;
   }

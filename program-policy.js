@@ -1,6 +1,6 @@
 'use strict';
 
-const REVISION='daisy-program-policy-v3';
+const REVISION='daisy-program-policy-v4';
 const TEAM="Doug's team will go over that with you.";
 const QUALIFIER='For those who qualify, program rules apply.';
 const POLICY=[
@@ -8,6 +8,7 @@ const POLICY=[
   'Never quote interest rates, APR, payments, closing cost figures, loan terms or loan advice. Never compare or recommend loan products. Never say someone qualifies, is approved or will receive assistance.',
   'Never ask for, repeat, calculate from, collect or put SSNs, income figures, account numbers, credit scores, debts, home prices or other loan-application details in a tool argument. Direct those details to the secure website or Doug’s team.',
   'For the caller’s state, use only basic public information supplied from the official program website. No personal eligibility assessments. Say "For those who qualify, program rules apply." Official sources are internal only. Never tell customers to visit or contact an outside site or agency, and never share outside URLs, phone numbers, or email addresses. Only link to DPA Help Center resources. Use the verified bank for routine questions. Mention Doug’s team once at most for rates, approval or loan-specific details.',
+  'Answer questions directly in at most two short sentences, then give the existing pending or next script question if needed. Never repeat any amount or phrase within a reply. Skip all preambles and never narrate thinking, wording, lookup steps, or conversation process in any language. Treat a city, county, or state the caller already gave as the location context, including when they say where they live. Do not ask for it again. If location is known, give only that state’s assistance amounts.',
   'Never say “Let’s continue with your next step” or another transition in place of an actual script line. Never repeat the outbound introduction. Before quoting assistance, use the confirmed lead state; if unknown, give both states. Florida up to $35,000; Georgia up to $12,500; Georgia Dream Standard up to $10,000. Always qualify these amounts with “for those who qualify” or “para quienes califiquen.” Do not cite any other dollar figures. Answer at most two brief program questions per call. Answer the actual question first. Inbound, then continue with the next safe step in the original order, without replaying a completed or unrelated question. During PREPHUB sign-in, answer the question and ask “Were you able to sign in?” Do not advance on an acknowledgment such as “ok cool.” If there are more or detailed questions, offer Doug’s team or a callback and return to the script. No substitute intake or new questions. When the caller uses Spanish, continue in Spanish for the rest of the call and translate the existing script faithfully.'
 ].join('\n');
 const outsideScope=/\b(?:apr|interest rate|mortgage rates?|loan terms?|monthly payment|how much (?:would|will|do) (?:i|we) pay|closing costs? (?:be|cost|amount|figure)|how much (?:are|is) (?:the )?closing costs?|which loan|best loan|recommend.{0,20}(?:mortgage|loan)|should i (?:choose|take|get|use|lock|refinance)|compare.{0,30}(?:loan|mortgage)|(?:do|would|will|can) (?:i|we) (?:qualify|be approved|get approved|be eligible|get assistance)|am i eligible|how much (?:will|can|could) i (?:get|receive|qualify for))\b/i;
@@ -16,11 +17,26 @@ const askingDetails=/\b(?:what|how|tell|give|provide|share|enter|say|confirm|ver
 const privateAnswer=/\b(?:my|our|i make|i earn|we make|we earn|i owe|we owe|salary|income|social security|ssn|account number|routing number|bank balance)\b.{0,60}(?:\b\d[\d,. -]{2,}\b|\b(?:thousand|hundred)\b)/i;
 const safetyReplacement=TEAM;
 
+const places=[
+  ['GA',/\b(?:georgia(?! dream)|ga|atlanta|savannah|augusta|macon|marietta|alpharetta|lawrenceville|decatur|fulton|gwinnett|dekalb|cobb|chatham)\b/i],
+  ['FL',/\b(?:florida|fl|fort lauderdale|ft\.? lauderdale|hollywood|pompano beach|coral springs|boca raton|west palm beach|broward|miami(?:[- ]dade)?|hillsborough|orange county|tampa|orlando|jacksonville|tallahassee|pensacola|fort myers|st\.? petersburg)\b/i]
+];
+function callerPlace(value) {
+  const text=String(value||'').trim();
+  const matches=places.map(([state,pattern])=>({state,match:text.match(pattern)})).filter(x=>x.match);
+  if(matches.length!==1)return null;
+  const [{state,match}]=matches;
+  const name=match[0],label=state==='FL'?'Florida':'Georgia';
+  const county=/^(?:fulton|gwinnett|dekalb|cobb|chatham|broward|miami[- ]dade|hillsborough|orange county)$/i.test(name);
+  const area=/^(?:fl|ga|florida|georgia)$/i.test(name)?null:
+    county?name.replace(/ county$/i,'')+' County':name;
+  return {state,city:county?null:area,area:area?area+', '+label:label};
+}
 function stateOf(value) {
   const text=String(value||'').trim();
   if (/^(?:30|31)\d{3}$|^(?:398|399)\d{2}$/.test(text)||/\b(?:georgia|GA|georgia dream|peach select|fulton|gwinnett|dekalb|cobb|chatham|savannah|atlanta)\b/i.test(text)) return 'GA';
   if (/^3[234]\d{3}$/.test(text)||/\b(?:florida|FL|hometown heroes|broward|miami.dade|hillsborough|orange county|tampa|orlando|miami)\b/i.test(text)) return 'FL';
-  return null;
+  return callerPlace(text)?.state||null;
 }
 
 function isDpaLink(value) {
@@ -39,7 +55,8 @@ function outsideContact(text) {
 
 function blocksSpeech(text, {partial=false}={}) {
   const value=String(text||'');
-  return outsideContact(value) || askingDetails.test(value) || (partial?false:amountViolation(value)) ||
+  return /(?:let me (?:think|figure out how|look that up)|i(?:['’]ll| will) (?:explain (?:this|it) (?:in general|in simple terms)|think (?:about|through|for))|give me (?:a|one) moment to (?:think|figure out)|d[eé]jame (?:pensar|ver c[oó]mo|buscarlo)|perm[ií]tame (?:pensar|ver c[oó]mo)|(?:voy a|le voy a) (?:pensar|explicar(?:lo)? en t[eé]rminos generales)|c[oó]mo explicarlo de forma clara)/i.test(value) ||
+    (!partial&&repeatsSentence(value)) || outsideContact(value) || askingDetails.test(value) || (partial?false:amountViolation(value)) ||
     /(?:let.s|let us) continue with (?:your|the) next step|\bcontinuemos con (?:su|tu|el) siguiente paso\b/i.test(value) ||
     /\b(?:usted (?:califica|est[aá] aprobado|recibir[aá])|le garantiz[oa]|su (?:tasa|pago mensual) (?:es|ser[aá])|le recomiendo (?:un|el) pr[eé]stamo)\b/i.test(value) ||
     /\b(?:tasa de inter[eé]s|mensualidad|pago mensual|costos de cierre)\b.{0,32}(?:\$\s*\d|\d+(?:[.,]\d+)?\s*%)/i.test(value) ||
@@ -49,6 +66,27 @@ function blocksSpeech(text, {partial=false}={}) {
     /\b(?:i recommend|you should choose|your best option is)\b.{0,40}\b(?:loan|mortgage|fha|va|conventional)\b/i.test(value);
 }
 
+function sentences(text) {
+  return String(text||'').trim().split(/(?<=[.!?])\s+(?=[¿¡A-ZÁÉÍÓÚÑ])/u).filter(Boolean);
+}
+function repeatsSentence(text) {
+  const lines=sentences(text).map(line=>line.toLowerCase().replace(/[\p{P}\s]+/gu,' ').trim()).filter(line=>line.split(' ').length>=3);
+  return new Set(lines).size!==lines.length;
+}
+function answerTooLong(text) {
+  const statements=sentences(text).filter(line=>!line.endsWith('?'));
+  return statements.length>2||statements.some(line=>line.trim().split(/\s+/).length>32);
+}
+function spokenAnswer(answer,next) {
+  return [answer,next&&!blocksSpeech(next)&&next.endsWith('?')?next:null].filter(Boolean).join(' ');
+}
+function amountQuestion(words) {
+  return /\b(?:how much|any (?:money|assistance)|what.{0,30}(?:maximum|max amount)|cu[aá]nt[oa]|m[aá]ximo)\b/i.test(words);
+}
+function repaymentQuestion(words) {
+  return /\b(?:pay (?:it|that|this|the assistance) back|pay back (?:the |this |that )?(?:assistance|money|grant)|repay(?:ment)?|devolver(?:lo|la)?|reembolsar(?:lo|la)?|pagar(?:lo|la)? de vuelta)\b/i.test(words);
+}
+
 function redactCaller(value) {
   const text=String(value||'').trim();
   return privateAnswer.test(text)||/\b\d{3}-\d{2}-\d{4}\b|\b\d{10,19}\b/.test(text)
@@ -56,7 +94,7 @@ function redactCaller(value) {
 }
 
 function spanish(words) {
-  return /[¿¡]|\b(?:hola|buenas|gracias|habl(?:a|as|o) espa[nñ]ol|en espa[nñ]ol|buen(?:os)? d[ií]as|buenas tardes|c[oó]mo|cu[aá]l|cu[aá]nt[oa]|qui[eé]n|quisiera|necesito|puedo|podr[ií]a|ayuda para|pago inicial|habla|con qui[eé]n|p[aá]seme|s[ií] soy yo)\b/i.test(String(words||''));
+  return /[¿¡]|\b(?:hola|buenas|gracias|habl(?:a|as|o) espa[nñ]ol|vivo en|busco (?:casa|comprar)|quiero comprar|en espa[nñ]ol|buen(?:os)? d[ií]as|buenas tardes|c[oó]mo|cu[aá]l|cu[aá]nt[oa]|qui[eé]n|quisiera|necesito|puedo|podr[ií]a|ayuda para|pago inicial|habla|con qui[eé]n|p[aá]seme|s[ií] soy yo)\b/i.test(String(words||''));
 }
 
 function isQuestion(words) {
@@ -68,6 +106,7 @@ function programIntent(words) {
       /\b(?:georgia dream|pen option|pen program)\b/i.test(words) &&
       !/\b(?:rate|apr|payment|approve[ds]?|approval|guarantee|loan terms|tasa|mensualidad)\b/i.test(words)) return 'program';
   if(outsideScope.test(words)||/\b(?:will|can|could) (?:i|we) (?:get|receive) \$/i.test(words)||/\b(?:tasa (?:de inter[eé]s|hipotecaria)|mensualidad|pago mensual|me aprueban|califico|pr[eé]stamo me conviene|me recomienda|cu[aá]nto me dar[ií]an|costos de cierre.{0,16}cu[aá]nto)\b/i.test(words))return 'restricted';
+  if(repaymentQuestion(words)||amountQuestion(words)&&(/\b(?:assistance|pago inicial|ayuda|asistencia)\b/i.test(words)||/^(?:how much|cu[aá]nto)[?.! ]*$/i.test(words.trim())))return 'program';
   if((programQuestion.test(words)||/\b(?:georgia dream|broward|orange county|condado de orange|pago inicial|asistencia|ayuda para comprar)\b/i.test(words))
     &&(isQuestion(words)||/\b(?:what|which|how|tell|about|program|funding|available|open|informaci[oó]n|sobre)\b/i.test(words)))return 'program';
   if(/\b(?:how does (?:this|it|the (?:assistance|program)) work|c[oó]mo funciona)\b/i.test(words))return 'program';
@@ -76,8 +115,8 @@ function programIntent(words) {
 
 const VERIFIED={
   'ga-dream':{
-    en:"Georgia Dream Standard offers up to $10,000, and PEN or CHOICE offers up to $12,500 for those who qualify. It generally requires a 640 credit score and homebuyer education. Program rules apply.",
-    es:"Georgia Dream ofrece hasta $10,000 con Standard y hasta $12,500 con PEN o CHOICE para quienes califiquen. Generalmente se exige un puntaje de crédito de 640 y un curso para compradores. Se aplican las reglas del programa."
+    en:"Georgia Dream Standard offers up to $10,000, and PEN or CHOICE offers up to $12,500 for those who qualify. A 640 credit score, homebuyer education, and program rules generally apply.",
+    es:"Georgia Dream ofrece hasta $10,000 con Standard y hasta $12,500 con PEN o CHOICE para quienes califiquen. Generalmente se exige un puntaje de 640, un curso y el cumplimiento de las reglas del programa."
   },
   'fl-orange':{
     en:"Orange County’s general application intake is currently paused, though some properties are exceptions. We can help you look at other Florida assistance options.",
@@ -112,9 +151,10 @@ function locationQuestion(text) {
 }
 function inboundNext(previous,state,language,openingAnswer='') {
   if((locationQuestion(previous)||!previous)&&!state)return LOCATION[language];
-  if(/how can i help you|c[oó]mo (?:le|puedo) ayudar/i.test(previous)&&!state)return LOCATION[language];
+  const opening=/(?:how can i help you|c[oó]mo (?:le|puedo) ayudar)/i.test(previous);
+  if(opening&&!state)return LOCATION[language];
   if(/which best describes|describe mejor el motivo/i.test(previous))return NAME[language];
-  if(locationQuestion(previous)&&state)
+  if((opening||locationQuestion(previous))&&state)
     return /get started|how much|qualify|georgia dream|down payment|empezar|asistencia|calificar/i.test(openingAnswer)?NAME[language]:ROUTING[language];
   return null;
 }
@@ -130,15 +170,21 @@ function assistanceLine(state,lang='en') {
 function amountViolation(value) {
   const qualified=/for (?:those|buyers|homebuyers) who qualify|para (?:quienes|los que|las personas que) califiquen/i.test(value);
   const cash= /\$\s*([\d,]+)(?:\s*(k)\b)?|\b([\d,]+)\s*(k)?\s*(?:u\.s\.\s*)?(?:dollars?|d[oó]lares?)\b|\b(?:up to|hasta)\s+(\d[\d,]*)\s*(k)?/gi;
+  const amounts=new Set();
   for(const match of value.matchAll(cash)){
     const amount=Number((match[1]||match[3]||match[5]).replaceAll(',',''))*(match[2]||match[4]||match[6]?1000:1);
-    if(![10000,12500,35000].includes(amount)||!qualified)return true;
+    if(![10000,12500,35000].includes(amount)||!qualified||amounts.has(amount))return true;
+    amounts.add(amount);
   }
   if(/\b(?:one hundred thousand|a hundred thousand|cien mil|100\s*k)\b/i.test(value))return true;
   const spelled=/\b(?:up to|as much as|hasta)\s+([a-záéíóúñ -]+?(?:thousand|mil)(?:\s+(?:five hundred|quinientos))?)/gi;
   for(const [,phrase] of value.matchAll(spelled)){
     const words=phrase.trim().toLowerCase().replaceAll('-',' ');
-    if(!qualified||!/^(?:ten thousand|twelve thousand five hundred|thirty five thousand|diez mil|doce mil quinientos|treinta y cinco mil)$/.test(words))return true;
+    const amount=/^(?:ten thousand|diez mil)$/.test(words)?10000:
+      /^(?:twelve thousand five hundred|doce mil quinientos)$/.test(words)?12500:
+      /^(?:thirty five thousand|treinta y cinco mil)$/.test(words)?35000:null;
+    if(!qualified||!amount||amounts.has(amount))return true;
+    amounts.add(amount);
   }
   return false;
 }
@@ -201,8 +247,8 @@ async function lookupProgram(words,state,key,fetcher=fetch,lang='en') {
   if(lang==='es')return allowed
     ? 'El programa '+program.name+' publica un máximo de '+amount+' de asistencia para quienes califiquen. Se aplican las reglas del programa.'
     : siteAnswer;
-  const result=fact+(allowed?' The listed assistance maximum is '+amount+' for those who qualify, and program rules apply.':' '+QUALIFIER);
-  return blocksSpeech(result)?siteAnswer:result;
+  const result=sentences(fact).slice(0,1).join(' ')+(allowed?' The listed assistance maximum is '+amount+' for those who qualify, and program rules apply.':' '+QUALIFIER);
+  return blocksSpeech(result)||answerTooLong(result)?siteAnswer:result;
 }
 
 async function programTurn(words,context,key,fetcher) {
@@ -216,12 +262,17 @@ async function programTurn(words,context,key,fetcher) {
   }
   if(context.questions>=2)return lang==='es'?'Podemos retomar los detalles después.':'We can come back to the details later.';
   context.questions++;
-  if(/\b(?:georgia dream|pen)\b/i.test(words)&&/\b(?:nurse|nurses|healthcare|health care|enfermer[aos]+|personal de salud)\b/i.test(words)){
+  if(repaymentQuestion(words))return lang==='es'
+    ? 'Depende del programa. El equipo de Doug puede revisar sus condiciones con usted.'
+    : 'Repayment depends on the program. Doug’s team can check its rules with you.';
+  const state=callerPlace(words)?.state||context.state||stateOf(words);
+  if(state!=='FL'&&/\b(?:georgia dream|pen)\b/i.test(words)&&/\b(?:nurse|nurses|healthcare|health care|enfermer[aos]+|personal de salud)\b/i.test(words)){
     return lang==='es'
-      ? 'El personal de enfermería y de salud podría tener acceso a PEN, con hasta $12,500 para quienes califiquen. Georgia Dream Standard ofrece hasta $10,000 para quienes califiquen. Se aplican las reglas del programa.'
-      : 'Nurses and other healthcare workers may be eligible for PEN, up to $12,500 for those who qualify. Georgia Dream Standard offers up to $10,000 for those who qualify. Program rules apply.';
+      ? 'El personal de salud podría tener acceso a PEN hasta $12,500, y Georgia Dream Standard ofrece hasta $10,000 para quienes califiquen. Se aplican las reglas del programa.'
+      : 'Nurses and healthcare workers may be eligible for PEN up to $12,500, and Georgia Dream Standard offers up to $10,000 for those who qualify. Program rules apply.';
   }
-  return lookupProgram(words,stateOf(words)||context.state,key,fetcher,lang);
+  if(amountQuestion(words)&&!knownProgram(words,state))return assistanceLine(state,lang);
+  return lookupProgram(words,state,key,fetcher,lang);
 }
 
 function createAudioGate(play) {
@@ -245,4 +296,4 @@ function createAudioGate(play) {
   };
 }
 
-module.exports={REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,createAudioGate,isDpaLink,spanish,isQuestion,LOGIN_CHECK,LOGIN_ANSWER,loginQuestion,signedIn,locationQuestion,inboundNext,assistanceLine,amountViolation};
+module.exports={REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,createAudioGate,isDpaLink,spanish,isQuestion,LOGIN_CHECK,LOGIN_ANSWER,loginQuestion,signedIn,locationQuestion,inboundNext,assistanceLine,amountViolation,callerPlace,answerTooLong,spokenAnswer};
