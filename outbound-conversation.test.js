@@ -33,3 +33,28 @@ test('work, confusion, and household changes preempt the inbox step',()=>{
   assert.doesNotMatch(result.line,/inbox|welcome email|Excellent/);
  }
 });
+
+test('a bare no at inbox check clarifies once without a decline',()=>{
+ const result=turn('No');
+ assert.equal(result.stage,'access_clarify');
+ assert.equal(result.line,"No, you didn't get it — or no, now's not a good time?");
+ const again=turn('No',{stage:'access_clarify'});
+ assert.equal(again.close,true);
+ assert.doesNotMatch(again.line,/not interested|declin|opt out/i);
+});
+test('an email that did not arrive offers a fresh copy or an authorized text',()=>{
+ assert.equal(turn("I didn't get it.").line,'Would you like me to resend the PREPHUB sign-in email?');
+ const consented={...payload,prephub_snapshot:{sms_allowed:true}};
+ assert.match(turn("I didn't get the email.",{payload:consented}).line,/resend.*text/);
+ assert.equal(turn('Text me the link',{payload:consented,stage:'access_offer'}).textLink,true);
+ assert.equal(turn('Text me the link',{stage:'access_offer'}).textLink,undefined);
+ assert.equal(turn('Yes please',{stage:'access_offer'}).resend,true);
+ assert.equal(turn('Please resend it',{stage:'access_offer'}).resend,true);
+});
+test('automated voicemail uses the reason and callback number',()=>{
+ const {identityFlow}=require('./identity-flow');
+ const message=identityFlow('identity','Please leave a message after the tone',payload);
+ assert.equal(message.finishOutcome,'voicemail');
+ assert.match(message.scriptLine,/following up on your PREPHUB plan for down payment help/);
+ assert.match(message.scriptLine,/1-833-302-8953/);
+});
