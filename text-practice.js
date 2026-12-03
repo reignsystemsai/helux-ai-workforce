@@ -1,6 +1,6 @@
 'use strict';
 const WebSocket=require('ws');
-const {REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf}=require('./program-policy');
+const {REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,spanish,isQuestion,LOGIN_ANSWER}=require('./program-policy');
 const {requestsDougTransfer,inDougBusinessHours,CALLBACK_LINE}=require('./doug-transfer');
 
 const examples={
@@ -61,7 +61,7 @@ function realtimeText({model,key,instructions,tools,history,simulate,connect=(ur
         const text=output.flatMap(item=>item.content||[]).filter(item=>item.type==='output_text')
           .map(item=>item.text||'').join(' ').trim();
         if(!text)return finish(Error('Daisy returned an empty practice turn'));
-        finish(null,{text:blocksSpeech(text)?TEAM:text,actions});
+        finish(null,{text:blocksSpeech(text)?'Let’s continue with your next step.':text,actions});
       }catch(error){finish(error);}
     });
     ws.on('error',()=>finish(Error('Daisy text model is unavailable')));
@@ -81,41 +81,59 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
     const last=history.at(-1);
     const previous=history.filter(item=>item.role==='assistant').at(-1)?.text||'';
     const stage=body.stage||'identity';
+    const language=(Array.isArray(body.history)?body.history:[]).some(turn=>turn?.role==='user'&&spanish(turn.text))?'es':'en';
     const base={ok:true,test_only:true,revision:REVISION,mode,model,stage};
     const reply=(text,extras={})=>res.json({...base,text,actions:[],...extras});
     if(!history.length)return reply(opening(payload));
     if(last?.role!=='user')return res.status(422).json({error:'Send a test caller message'});
     if(requestsDougTransfer(last.text)){
       const transfer=inDougBusinessHours();
-      return reply(transfer?'One moment, I’m going to see if Doug is available.':CALLBACK_LINE,
+      return reply(language==='es'?(transfer?'Un momento, voy a ver si Doug está disponible.':'Doug no está disponible ahora. ¿Qué día y hora le convienen para que le llamemos?'):(transfer?'One moment, I’m going to see if Doug is available.':CALLBACK_LINE),
         {actions:[transfer?'would transfer to Doug':'would offer a callback for Doug'],ended:transfer});
     }
     if(/\b(?:stop calling|do not call|wrong number|take me off)\b/i.test(last.text))
       return reply('Understood. Goodbye.',{actions:['would record the contact stop','would close the call'],ended:true});
     try{
       const words=last.text;
-      const state=stateOf(words)||stateOf(payload.state)||stateOf(payload.preparation_context?.intake?.state);
+      const callerHistory=history.filter(item=>item.role==='user');
+      const state=stateOf(words)||callerHistory.slice(0,-1).reverse().map(item=>stateOf(item.text)).find(Boolean)||
+        stateOf(payload.state)||stateOf(payload.preparation_context?.intake?.state);
       const pending=previous.match(/[^.!?]*\?\s*$/)?.[0]?.trim();
-      if(programIntent(words)){
-        const context={state,questions:Math.max(0,Math.min(2,Number(body.program_questions)||0))};
-        const answer=await programTurn(words,context,heluxKey);
-        if(answer)return reply(answer+(pending&&!blocksSpeech(pending)&&!answer.endsWith('?')?' '+pending:''),{program_questions:context.questions});
-      }
-      if(last.text==='[Private financial details omitted]')return reply(TEAM+(pending&&!blocksSpeech(pending)?' '+pending:''));
-      const turn=stageTurn?.(stage,words,payload);
-      if(turn?.scriptLine&&!blocksSpeech(turn.scriptLine)){
-        const actions=turn.resendWelcome||turn.autoWelcome?['would send the PREPHUB welcome email']:[];
-        return reply(turn.scriptLine,{stage:turn.stage,actions});
+      const context={state,language,questions:Math.max(0,Math.min(2,Number(body.program_questions)||0)),
+        referralUsed:history.some(item=>item.role==='assistant'&&/Doug.s team will go over that|equipo de Doug puede revisar/i.test(item.text))};
+      const program=programIntent(words);
+      const login=['login','email_login'].includes(stage)||!outbound&&/\b(?:PREPHUB|sign.in|log.in|inicio de sesi[oó]n)\b/i.test(previous)&&/\b(?:email|correo|link|enlace)\b/i.test(previous);
+      let answer=program?await programTurn(words,context,heluxKey):null;
+      if(!answer&&login&&isQuestion(words)&&/\b(?:sign in|log ?in|email|password|code|link|open|entrar|iniciar|correo|contrase[nñ]a|enlace)\b/i.test(words))
+        answer=LOGIN_ANSWER[language];
+      const turn=answer?null:stageTurn?.(stage,words,payload);
+      const actions=turn?.resendWelcome||turn?.autoWelcome?['would send the PREPHUB welcome email']:[];
+      if(turn?.finishOutcome)actions.push('would close and save the call');
+      if(turn?.scriptLine&&!blocksSpeech(turn.scriptLine)&&language==='en')
+        return reply(turn.scriptLine,{stage:turn.stage,actions,ended:!!turn.finishOutcome});
+      let directive=turn?.instructions||'Continue with the next approved step.';
+      if(answer){
+        if(outbound||login){
+          if(language==='en'||!pending||blocksSpeech(pending))
+            return reply(answer+(language==='en'&&pending&&!blocksSpeech(pending)?' '+pending:''),{program_questions:context.questions});
+          directive='Say this answer, then translate and return to the same pending script question: '+JSON.stringify({answer,pending});
+        }else directive='Start with this verified answer exactly: '+JSON.stringify(answer)+
+          '. Then continue the next safe line in the existing inbound script, using the state already stated. Do not repeat the prior question or add a new question.';
+      }else if(turn?.scriptLine&&!blocksSpeech(turn.scriptLine)){
+        directive='Translate this approved spoken line faithfully into Spanish, then stop: '+JSON.stringify(turn.scriptLine);
+      }else if(login&&isQuestion(words)){
+        directive='Answer the actual question briefly using verified PREPHUB facts, then resume the same approved login instruction. Never ask for a password or one-time code.';
       }
       const prompt=instructions(payload)+'\n'+POLICY+
-        '\nThis is a TEST. Render the same caller-facing dialogue as text. Tool results are simulations. Do not say a real action ran. Return to the current script. '+
-        (turn?.instructions||'');
+        '\nThis is a TEST. Render the same caller-facing dialogue as text. Tool results are simulations. Do not say a real action ran. '+
+        (language==='es'?'Use only Spanish for every remaining turn. ':'')+
+        (state?'The caller has indicated this state: '+state+'. Do not ask again. ':'')+directive;
       const result=await realtimeText({model,key,instructions:prompt,tools,history,simulate:name=>({
         action:examples[name]||('would run '+name.replaceAll('_',' ').slice(0,80)),
         result:name==='get_prephub_status'?{ok:true,simulated:true,progress:payload.preparation_context?.intake||{}}:
           {ok:true,success:true,simulated:true,message:'Practice only'}
-      })});
-      return reply(result.text,{actions:result.actions,stage:turn?.stage||stage,ended:result.actions.includes('would close and save the call')});
+      })}).catch(error=>{if(answer)return {text:answer,actions:[]};throw error;});
+      return reply(result.text,{actions:[...actions,...result.actions],stage:turn?.stage||stage,program_questions:context.questions,ended:!!turn?.finishOutcome||result.actions.includes('would close and save the call')});
     }catch(error){
       console.error('Daisy text practice failed',mode,error.message);
       return res.status(503).json({error:'Daisy’s practice response was unavailable. Try that turn again.'});

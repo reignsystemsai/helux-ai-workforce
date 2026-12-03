@@ -436,3 +436,22 @@ test('Doug handoff disconnects Daisy without completing the Twilio call',async()
   assert.equal(socket.sent.some(message=>message.media?.payload==='stale-audio'),false);
  } finally {await event(socket,{event:'stop'});}
 });
+
+test('Round 2 confirms once, answers during login and retains the saved step',()=>{
+ const f=fixture();
+ for(const words of ['Yes','Yeah','Speaking','This is she','This is he','Test','Test speaking','This is Test']){
+  const turn=f.api.nextGuidedTurn('identity',words,f.payload);
+  assert.equal(turn.stage,'amount',words);
+  assert.doesNotMatch(turn.scriptLine,/Am I speaking|Is Test available/i);
+ }
+ const unknown=f.api.nextGuidedTurn('identity',"Who's this?",f.payload);
+ assert.equal(unknown.stage,'identity_introduced');
+ assert.match(unknown.scriptLine,/This is Daisy/);
+ assert.doesNotMatch(unknown.scriptLine,/Am I speaking|Test|\$/);
+ const thirdParty=f.api.nextGuidedTurn('identity','This is John',f.payload);
+ assert.equal(thirdParty.stage,'identity_callback');
+ assert.match(thirdParty.scriptLine,/better time/);
+ const login=f.api.nextGuidedTurn('email_login','Do I need a password?',f.payload);
+ assert.equal(login.stage,'email_login');
+ assert.match(login.scriptLine,/secure sign-in button/);
+});

@@ -1,6 +1,7 @@
 "use strict";
 
 function requestsDougTransfer(transcript) {
+  if(/\b(?:hablar con|p[aá]seme con|ponga a|transfi[eé]rame con|comun[ií]queme con)\s+(?:doug|douglas|una persona|un humano)\b/i.test(String(transcript||'')))return true;
   const words = String(transcript || "").toLowerCase().replace(/[’']/g, "")
     .replace(/[^a-z\s]/g, " ").replace(/\s+/g, " ").trim();
   const name = "(?:doug|douglas)(?: thompson)?";
@@ -59,8 +60,9 @@ function transferAnswered(body, parentSid) {
   return {at: new Date(Number.isFinite(timestamp) ? timestamp : Date.now()).toISOString(), leg: body.CallSid};
 }
 
-function dialDoug(response, {target, callerId, action, answerCallback}) {
-  response.say(TRANSFER_LINE);
+function dialDoug(response, {target, callerId, action, answerCallback,language}) {
+  if(language==='es')response.say({language:'es-US'},'Un momento, voy a ver si Doug está disponible.');
+  else response.say(TRANSFER_LINE);
   const dial = response.dial({callerId, answerOnBridge: true, timeout: 20, action, method: "POST"});
   if (answerCallback) dial.number({statusCallback:answerCallback,statusCallbackMethod:"POST",statusCallbackEvent:["answered"]},target);
   else dial.number(target);
