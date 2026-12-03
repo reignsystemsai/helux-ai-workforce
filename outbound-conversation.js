@@ -26,6 +26,40 @@ function unrepeatedLine(line,history){
   return fresh.trim();
 }
 
+const unclearNo=/^(?:oh[, ]+)?(?:no|nope|nah|not yet)[.!? ]*$/i;
+const accessQuestion=/find|receive|get|see|check|arriv|inbox|welcome email|login link/i;
+const emailMissing=/\b(?:didn['’]?t (?:get|receive|see|find)|never (?:got|received)|haven['’]?t (?:got|received)|(?:no|missing) (?:welcome )?email|email (?:didn['’]?t|never) (?:come|arrive|show up))\b/i;
+const resendRequest=/\b(?:resend|send (?:it|that|the (?:welcome )?email|the link) again|email (?:me|it|the (?:login |sign-in )?link))\b/i;
+const textRequest=/\b(?:text (?:it|me|the link)|send (?:it|(?:the |a )?link) (?:in a text|by text))\b/i;
+const clarification="No, you didn't get it — or no, now's not a good time?";
+function accessTurn(text,history,payload,stage){
+  const lastQuestion=history.filter(t=>['assistant','daisy'].includes(t.role)).at(-1)?.text||'';
+  const discussingAccess=['email','email_search','email_login','access_help','access_clarify','access_offer'].includes(stage)
+    ||accessQuestion.test(lastQuestion)&&/email|inbox|link/i.test(lastQuestion);
+  const mayText=payload.prephub_snapshot?.sms_allowed===true;
+  if(discussingAccess&&unclearNo.test(text)&&stage!=='access_offer'){
+    return stage==='access_clarify'||said(history,/no, you didn.t get it/i)
+      ? {stage:'reengagement_followup',line:'I’ll let you go for now. Thanks for your time.',close:true}
+      : {stage:'access_clarify',line:clarification};
+  }
+  if(resendRequest.test(text)||stage==='access_offer'&&!mayText&&/^(?:yes(?: please)?|yeah|please do|sure)[.! ]*$/i.test(text)){
+    return {stage:'access_help',resend:true,line:'I can send you a fresh PREPHUB sign-in email.',action:'would resend the PREPHUB sign-in email'};
+  }
+  if(textRequest.test(text)){
+    return mayText
+      ? {stage:'access_help',textLink:true,line:'I’ll request a text with your PREPHUB link.',action:'would queue the PREPHUB link by text'}
+      : {stage:'access_offer',line:'I can resend your PREPHUB sign-in email. Would that work?'};
+  }
+  if((discussingAccess||/\b(?:email|link|inbox)\b/i.test(text))&&emailMissing.test(text)){
+    const previous=said(history,/would you like me to resend|resend it or text you|resend your prephub sign-in email/i);
+    if(previous)return {stage:'access_help',line:'You can open PREPHUB directly at dpahelpcenter.com when you have a moment.'};
+    return {stage:'access_offer',line:mayText
+      ? 'I can resend it or text you the PREPHUB link. Which works better?'
+      : 'Would you like me to resend the PREPHUB sign-in email?'};
+  }
+  return null;
+}
+
 function outboundTurn({words,history,payload,stage,identified,language='en'}){
   const text=String(words||'').replace(/’/g,"'");
   const reengagement=isReengagement(payload),introduced=introWasSpoken(history);
@@ -66,6 +100,10 @@ function outboundTurn({words,history,payload,stage,identified,language='en'}){
     'We serve Florida and Georgia. You can still use PREPHUB to work through your checklist.':
     'Thanks for clarifying. Which state are you looking to buy in?'};
 
+  if(identified||identity){
+    const access=accessTurn(text,history,payload,stage);
+    if(access)return access;
+  }
   const income=/\b(?:income (?:changed|went|is different)|(?:got|just|now) married|got divorced|pay (?:changed|cut|went)|cambi[oó] mi ingreso|me cas[eé])\b/i.test(text);
   const employment=/\b(?:new job|changed jobs|started a job|lost my job|new employer|cambi[eé] de trabajo)\b/i.test(text);
   const moved=/\b(?:i(?:'ve)? (?:just |recently )?moved|new address|me mud[eé])\b/i.test(text);

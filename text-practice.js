@@ -1,4 +1,5 @@
 'use strict';
+const {isVoicemailGreeting,voicemailLine}=require('./identity-flow');
 const {GUIDANCE,isReengagement,outboundTurn,unrepeatedLine}=require('./outbound-conversation');
 const {contradictsPurchaseState}=require('./outbound-dispatch-gate');
 const WebSocket=require('ws');
@@ -119,6 +120,7 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
     try{
       const words=last.text;
       if(outbound){
+        if(isVoicemailGreeting(words)&&['identity','identity_confirm','opening_wait','screening_wait'].includes(stage))return reply(voicemailLine(payload),{actions:['would leave voicemail and end the call'],ended:true});
         const turn=outboundTurn({words,history,payload,stage,identified:!['identity','identity_confirm','opening_wait','identity_introduced','identity_availability','opening_explained'].includes(stage),language});
         if(turn)return reply(turn.line,{stage:turn.stage,actions:[...(turn.note?['would note the caller’s update']:[]),...(turn.action?[turn.action]:[])],ended:!!turn.close});
       }

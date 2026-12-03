@@ -2,6 +2,13 @@
 const ACCESS=new Set(['identity','identity_confirm','identity_introduced','identity_callback','identity_after_amount','recovery_identity','identity_availability','identity_holding','screening_wait']);
 const WAITING=new Set(['identity_holding','screening_wait']);
 function automatedPrompt(words){return /record (?:your|the) name|name and (?:the )?reason|screening (?:this |your )?call|please (?:stay|hold|wait) (?:on (?:the )?line|while)|automated (?:voice|voicemail)|forwarded to.{0,30}(?:voice|messag)|(?:at|after) the (?:tone|beep)|leave (?:a |your )?message|mailbox is|not available.{0,50}(?:tone|message)/i.test(words);}
+function voicemailLine(payload){
+ const name=String(payload.first_name||'there').replace(/[\r\n]/g,' ').trim().slice(0,100)||'there';
+ return "Hi "+name+", this is Daisy with Doug's team at the DPA Help Center, following up on your PREPHUB plan for down payment help. Call or text us back at 1-833-302-8953. Talk soon.";
+}
+function isVoicemailGreeting(words){
+ return /voice(?:mail| messaging)|(?:at|after) the (?:tone|beep)|leave (?:a |your )?message|mailbox/i.test(words);
+}
 const introduction='This is Daisy with the DPA Help Center. I’m calling to follow up. Is now a good time?';
 function identityFlow(stage,words,payload){
  if(!ACCESS.has(stage))return null;
@@ -15,7 +22,7 @@ function identityFlow(stage,words,payload){
   return end('completed',goodbye,'Lead was unavailable','Review the better contact time reported by the person answering. No callback was booked.');
  }
  if(automatedPrompt(text)){
-  if(/voice(?:mail| messaging)|(?:at|after) the (?:tone|beep)|leave (?:a |your )?message|mailbox/i.test(text))return end('voicemail','This is Daisy with the Down Payment Assistance Help Center, calling to follow up on '+name+'’s inquiry. Thank you.','Reached automated voicemail','Customer not reached; follow the existing callback workflow');
+  if(isVoicemailGreeting(text))return end('voicemail',voicemailLine(payload),'Reached automated voicemail','Customer not reached; no immediate redial');
   if(/record (?:your|the) name|name and (?:the )?reason|screening/i.test(text))return turn('screening_wait','Daisy with the Down Payment Assistance Help Center, returning '+name+'’s inquiry.');
   return {...turn('screening_wait',null),hold:true};
  }
@@ -28,4 +35,4 @@ function identityFlow(stage,words,payload){
   return turn('identity_introduced',introduction);
  return null;
 }
-module.exports={identityFlow,automatedPrompt,WAITING,introduction};
+module.exports={identityFlow,automatedPrompt,isVoicemailGreeting,voicemailLine,WAITING,introduction};

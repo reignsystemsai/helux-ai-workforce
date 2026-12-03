@@ -24,6 +24,7 @@ async function loadPrephubCallSnapshot({phone, leadId, key, fetcher=fetch}) {
       logged_in: typeof data.logged_in==='boolean' ? data.logged_in : null,
       last_login_at: typeof data.last_login_at==='string' && Number.isFinite(Date.parse(data.last_login_at)) ? data.last_login_at : null,
       current_score: Number.isInteger(data.current_score) && data.current_score>=0 && data.current_score<=100 ? data.current_score : null,
+      ...(data.sms_allowed===true?{sms_allowed:true}:{}),
       next_section: Object.hasOwn(sections,data.next_section) ? data.next_section : null
     };
   } catch {
