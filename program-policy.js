@@ -1,6 +1,6 @@
 'use strict';
 
-const REVISION='daisy-program-policy-v4';
+const REVISION='daisy-program-policy-v5';
 const TEAM="Doug's team will go over that with you.";
 const QUALIFIER='For those who qualify, program rules apply.';
 const POLICY=[
@@ -8,6 +8,7 @@ const POLICY=[
   'Never quote interest rates, APR, payments, closing cost figures, loan terms or loan advice. Never compare or recommend loan products. Never say someone qualifies, is approved or will receive assistance.',
   'Never ask for, repeat, calculate from, collect or put SSNs, income figures, account numbers, credit scores, debts, home prices or other loan-application details in a tool argument. Direct those details to the secure website or Doug’s team.',
   'For the caller’s state, use only basic public information supplied from the official program website. No personal eligibility assessments. Say "For those who qualify, program rules apply." Official sources are internal only. Never tell customers to visit or contact an outside site or agency, and never share outside URLs, phone numbers, or email addresses. Only link to DPA Help Center resources. Use the verified bank for routine questions. Mention Doug’s team once at most for rates, approval or loan-specific details.',
+  'On every turn including the first, answer a question or handle a change of intent before the script. For a stop or disinterest, end outreach. For a callback, honor the day and time already given. Do not ask for a caller name that they already provided.',
   'Answer questions directly in at most two short sentences, then give the existing pending or next script question if needed. Never repeat any amount or phrase within a reply. Skip all preambles and never narrate thinking, wording, lookup steps, or conversation process in any language. Treat a city, county, or state the caller already gave as the location context, including when they say where they live. Do not ask for it again. If location is known, give only that state’s assistance amounts.',
   'Never say “Let’s continue with your next step” or another transition in place of an actual script line. Never repeat the outbound introduction. Before quoting assistance, use the confirmed lead state; if unknown, give both states. Florida up to $35,000; Georgia up to $12,500; Georgia Dream Standard up to $10,000. Always qualify these amounts with “for those who qualify” or “para quienes califiquen.” Do not cite any other dollar figures. Answer at most two brief program questions per call. Answer the actual question first. Inbound, then continue with the next safe step in the original order, without replaying a completed or unrelated question. During PREPHUB sign-in, answer the question and ask “Were you able to sign in?” Do not advance on an acknowledgment such as “ok cool.” If there are more or detailed questions, offer Doug’s team or a callback and return to the script. No substitute intake or new questions. When the caller uses Spanish, continue in Spanish for the rest of the call and translate the existing script faithfully.'
 ].join('\n');
@@ -94,11 +95,67 @@ function redactCaller(value) {
 }
 
 function spanish(words) {
-  return /[¿¡]|\b(?:hola|buenas|gracias|habl(?:a|as|o) espa[nñ]ol|vivo en|busco (?:casa|comprar)|quiero comprar|en espa[nñ]ol|buen(?:os)? d[ií]as|buenas tardes|c[oó]mo|cu[aá]l|cu[aá]nt[oa]|qui[eé]n|quisiera|necesito|puedo|podr[ií]a|ayuda para|pago inicial|habla|con qui[eé]n|p[aá]seme|s[ií] soy yo)\b/i.test(String(words||''));
+  return /[¿¡]|\b(?:hola|buenas|gracias|habl(?:a|as|o) espa[nñ]ol|soy (?:maestr[oa]|veteran[oa])|vivo en|busco (?:casa|comprar)|quiero comprar|en espa[nñ]ol|buen(?:os)? d[ií]as|buenas tardes|c[oó]mo|cu[aá]l|cu[aá]nt[oa]|qui[eé]n|quisiera|necesito|puedo|podr[ií]a|ayuda para|pago inicial|habla|con qui[eé]n|p[aá]seme|s[ií] soy yo)\b/i.test(String(words||''));
 }
 
 function isQuestion(words) {
   return /[?¿]|^\s*(?:what|why|when|where|which|who|how|can (?:i|you)|could you|do i|does|is there|is it|tell me|c[oó]mo|qu[eé]|d[oó]nde|cu[aá]l|puedo|me puede)\b/i.test(String(words||''));
+}
+
+function stopRequest(words,language='en') {
+  const explicit=/\b(?:take me off|remove me from|remove my number|stop calling|do not call|don['’]t call|no me llame|deje de llamarme|b[oó]rreme de (?:la|su) lista)\b/i.test(words);
+  const declined=/\b(?:not (?:interested|looking|planning) (?:in |to )?(?:buy(?:ing)?|a house|a home)\b|not interested(?:[.!?, ]|$)|no longer (?:looking|planning|interested)|no (?:estoy interesad[oa]|quiero comprar)(?: m[aá]s| una casa)?)/i.test(words);
+  if(!explicit&&!declined)return null;
+  return {explicit,text:language==='es'?
+    explicit?'Entendido, ya le quité de nuestra lista de llamadas. Que tenga un buen día.':'Gracias por avisarme. Si algo cambia, puede llamarnos cuando quiera.':
+    explicit?"Understood, I've taken you off our call list. Have a good day.":"No problem, thanks for letting me know. If anything changes, you can reach us anytime."};
+}
+function callerName(words,{expected=false}={}) {
+  const value=String(words||'').trim();
+  const intro=/^(?:my name is|this is|me llamo|mi nombre es)\s+/i;
+  if(!intro.test(value)&&!expected)return null;
+  const name=value.replace(intro,'').split(/[,;.!?]|\s+(?:speaking|and i|y yo|here)\b/i)[0].trim();
+  if(!/^[\p{L}’'-]+(?:\s+[\p{L}’'-]+){1,4}$/u.test(name)||callerPlace(name)||
+    /\b(?:you|your|i|am|in|yes|no|thanks|thank|and|hello|good|morning|afternoon|how|what|can|call|pay|help|hold|one|later|okay|sure|hola|soy|en|ella|gracias|buenos|d[ií]as|estado|ciudad|unknown|speaking)\b/i.test(name))return null;
+  return name;
+}
+function nameQuestion(text){return /first and last name|full name|(?:nombre|nombres) y apellido/i.test(text||'');}
+function drivingCallback(words) {
+  if(!/\b(?:call me back|give me a call|ring me back)\b/i.test(words)||!/\b(?:driving|behind the wheel|on the road)\b/i.test(words))return null;
+  const match=words.match(/\btomorrow\s+(?:at|around|about)\s+(one|two|three|four|five|[1-5])(?:\s*(?:p\.?m\.?|in the afternoon))?(?=[.!?,]*\s*$)/i);
+  if(!match)return null;
+  const hour=Number(match[1])||['one','two','three','four','five'].indexOf(match[1].toLowerCase())+1;
+  return {hour,label:'tomorrow around '+hour+' PM',text:'Tomorrow around '+hour+' PM, got it. Drive safe.'};
+}
+function directAnswer(words,{language='en',state=null,websiteRequest=false}={}) {
+  const es=language==='es';
+  if(/\b(?:robot|a\.?i\.?|artificial intelligence|are you (?:a )?(?:human|real person|automated)|persona real|inteligencia artificial)\b/i.test(words))
+    return es?'Sí, soy Daisy, la asistente de inteligencia artificial de Doug en DPA Help Center.':"Yes, I'm Daisy, Doug's AI assistant with the DPA Help Center.";
+  if(/\b(?:how did you get|where did you get).{0,20}(?:number|information)|\bscam\b|estafa|c[oó]mo (?:consigui[oó]|tiene) mi n[uú]mero/i.test(words))return es?
+    'Soy Daisy de la oficina de Doug, DPA Help Center. '+(websiteRequest?'Le llamamos porque solicitó ayuda para el pago inicial en nuestro sitio.':'No puedo verificar aquí cómo se obtuvo este número.'):
+    "This is Daisy with Down Payment Doug's office, the DPA Help Center. "+(websiteRequest?'You requested down payment help on our website.':'I can’t verify how we got this number from this call.');
+  if(/\b(?:documents?|paperwork|pay stubs?|bank statements?|documentos|comprobantes)\b/i.test(words)&&/\?|\b(?:need|required|what|which|upload|necesito|cu[aá]les)\b/i.test(words))return es?
+    'Suba a PREPHUB una identificación con foto, los talones de pago de los últimos 30 días, y los formularios W-2 y declaraciones de impuestos de los últimos dos años. También suba los estados bancarios de los últimos dos meses.':
+    'Upload your photo ID, last 30 days of pay stubs, and last two years of W-2s and tax returns in PREPHUB. Add your last two months of bank statements.';
+  if(/\bprep\s*hub\b/i.test(words)&&/what is|what.s|how much|pay|cost|price|free|qu[eé] es|cuesta|gratis|pagar/i.test(words))return es?
+    'PREPHUB es el espacio de Doug para prepararse paso a paso para comprar una vivienda. No tiene que pagar para usar el espacio básico; los planes opcionales tienen un costo.':
+    'PREPHUB is Doug’s step-by-step workspace to help you get ready to buy a home. You can use the basic workspace without paying; optional plans cost extra.';
+  if(/\b(?:owned|homeowner|propietari[oa]|tuve (?:una )?casa)\b/i.test(words)&&/first.time|years? ago|can i|a[nñ]os|ayuda/i.test(words))return es?
+    'La mayoría de los programas consideran comprador por primera vez a quien no ha sido propietario de una vivienda en los últimos tres años. Para quienes califiquen, se aplican las reglas del programa.':
+    'Most programs consider you a first-time buyer if you haven’t owned a home in the last three years. For those who qualify, program rules apply.';
+  if(/\b(?:phone number|website|email address|n[uú]mero de tel[eé]fono|sitio web|correo)\b/i.test(words)&&/florida housing|county|georgia dream|department|agency|condado|agencia/i.test(words))return es?
+    'Le ayudaremos con eso aquí mismo.':"We'll help you with that right here.";
+  if(state==='GA'&&/\b(?:educators?|teachers?|maestr[ao]s?|profesor[ae]s?)\b/i.test(words)){
+    const county=/\b(?:gwinnett|lawrenceville)\b/i.test(words);
+    return es?'Los educadores podrían recibir hasta $12,500 con Georgia Dream PEN para quienes califiquen, según las reglas del programa.'+
+      (county?' Gwinnett también tiene Homestretch para compradores de primera vivienda elegibles.':''):
+      'Educators may be eligible for up to $12,500 with Georgia Dream PEN for those who qualify, and program rules apply.'+
+      (county?' Gwinnett also has Homestretch for eligible first-time buyers.':'');
+  }
+  if(state==='GA'&&/\b(?:military|veterans?|va (?:loan|option)|militar(?:es)?|veteran[oa]s?)\b/i.test(words))return es?
+    'El personal militar en servicio activo podría recibir hasta $12,500 con Georgia Dream PEN para quienes califiquen, según las reglas del programa. Los veteranos elegibles también pueden explorar Peach Select VA, que no incluye asistencia de Georgia Dream.':
+    'Active-duty military buyers may be eligible for Georgia Dream PEN, up to $12,500 for those who qualify, and program rules apply. Eligible veterans can also explore Peach Select VA, which does not include Georgia Dream down payment assistance.';
+  return null;
 }
 
 function programIntent(words) {
@@ -155,7 +212,7 @@ function inboundNext(previous,state,language,openingAnswer='') {
   if(opening&&!state)return LOCATION[language];
   if(/which best describes|describe mejor el motivo/i.test(previous))return NAME[language];
   if((opening||locationQuestion(previous))&&state)
-    return /get started|how much|qualify|georgia dream|down payment|empezar|asistencia|calificar/i.test(openingAnswer)?NAME[language]:ROUTING[language];
+    return /get started|how much|qualify|georgia dream|down payment|documents|paperwork|programs?|military|veteran|empezar|asistencia|calificar|documentos|programas|maestr/i.test(openingAnswer)?NAME[language]:ROUTING[language];
   return null;
 }
 function assistanceLine(state,lang='en') {
@@ -296,4 +353,4 @@ function createAudioGate(play) {
   };
 }
 
-module.exports={REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,createAudioGate,isDpaLink,spanish,isQuestion,LOGIN_CHECK,LOGIN_ANSWER,loginQuestion,signedIn,locationQuestion,inboundNext,assistanceLine,amountViolation,callerPlace,answerTooLong,spokenAnswer};
+module.exports={REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,createAudioGate,isDpaLink,spanish,isQuestion,LOGIN_CHECK,LOGIN_ANSWER,loginQuestion,signedIn,locationQuestion,inboundNext,assistanceLine,amountViolation,callerPlace,answerTooLong,spokenAnswer,directAnswer,stopRequest,callerName,nameQuestion,drivingCallback};
