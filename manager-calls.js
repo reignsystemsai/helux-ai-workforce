@@ -534,10 +534,18 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
     /website|online (?:form|request)/i.test(c.payload.lead_source||'');
   const direct=programPolicy.directAnswer(e.transcript,{...programContext,websiteRequest});
   const early=['identity','identity_confirm','opening_wait','identity_introduced','identity_availability','opening_explained'].includes(guidedStage);
+  if(early&&programPolicy.signedInTaxes(e.transcript,c.payload.first_name)){
+   const intro=c.payload.daisy_introduced?'':'This is Daisy with the DPA Help Center. ';
+   c.payload.daisy_introduced=true;c.payload.prephub_login_confirmed=true;c.payload.prephub_target_tab='taxes';
+   guidedStage='section_navigation';guidedScriptLine=sectionPrompt('taxes',c.payload.prephub_live_status);
+   requestResponse({scriptLine:intro+guidedScriptLine});return;
+  }
   if(direct&&early){
    const resume=programContext.language==='es'?'¿Es buen momento para hablar?':'Is now a good time?';
    guidedStage='identity_introduced';c.payload.daisy_introduced=true;
-   requestResponse({scriptLine:programPolicy.spokenAnswer(direct,resume)});return;
+   const prior=(liveConversation?.snapshot()||c.transcript).filter(t=>t.role==='daisy').at(-1)?.text;
+   requestResponse({scriptLine:programPolicy.spokenAnswer(direct,c.payload.daisy_availability_asked||programPolicy.availabilityAsked(prior)?null:resume)});
+   c.payload.daisy_availability_asked=true;return;
   }
   if(intent||direct||e.transcript==='[Private financial details omitted]'){
    const turn=clientTurn,pending=presenceQuestion||guidedScriptLine;

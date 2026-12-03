@@ -1,6 +1,6 @@
 'use strict';
 const WebSocket=require('ws');
-const {REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,spanish,isQuestion,LOGIN_CHECK,loginQuestion,signedIn,inboundNext,callerPlace,answerTooLong,spokenAnswer,directAnswer,stopRequest,callerName,nameQuestion,drivingCallback}=require('./program-policy');
+const {REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,spanish,isQuestion,LOGIN_CHECK,loginQuestion,signedIn,inboundNext,callerPlace,answerTooLong,spokenAnswer,directAnswer,stopRequest,callerName,nameQuestion,drivingCallback,signedInTaxes,availabilityAsked}=require('./program-policy');
 const {requestsDougTransfer,inDougBusinessHours,CALLBACK_LINE}=require('./doug-transfer');
 
 const examples={
@@ -129,8 +129,13 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
       const outboundOpening=outbound&&['identity','identity_confirm','opening_wait','identity_introduced','identity_availability','opening_explained'].includes(stage);
       const asksSpanish=language==='es'&&/\b(?:habl(?:a|as) espa[nñ]ol|podemos hablar en espa[nñ]ol)\b/i.test(words);
       const answer=direct||(program?await programTurn(words,context,heluxKey):login&&isQuestion(words)?loginQuestion(words,language):null);
+      if(outboundOpening&&signedInTaxes(words,payload.first_name)){
+        const intro=stage==='identity_introduced'?'':language==='es'?'Soy Daisy de DPA Help Center. ':'This is Daisy with the DPA Help Center. ';
+        const next=language==='es'?'Abra la pestaña Taxes en PREPHUB. ¿Ve el encabezado?':'Open the Taxes tab in PREPHUB. Do you see the heading?';
+        return reply(intro+next,{stage:'section_navigation',actions:['would continue in Taxes']});
+      }
       if(direct&&outboundOpening){
-        return reply(spokenAnswer(direct,language==='es'?'¿Es buen momento para hablar?':'Is now a good time?'),{stage:'identity_introduced'});
+        return reply(spokenAnswer(direct,availabilityAsked(previous)?null:language==='es'?'¿Es buen momento para hablar?':'Is now a good time?'),{stage:'identity_introduced'});
       }
       if(direct&&!outbound&&!next&&nameQuestion(previous)&&!answeredName)next=pending;
       if(login&&!loginConfirmed){

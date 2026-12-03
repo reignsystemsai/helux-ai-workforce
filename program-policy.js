@@ -1,6 +1,6 @@
 'use strict';
 
-const REVISION='daisy-program-policy-v5';
+const REVISION='daisy-program-policy-v6';
 const TEAM="Doug's team will go over that with you.";
 const QUALIFIER='For those who qualify, program rules apply.';
 const POLICY=[
@@ -127,8 +127,28 @@ function drivingCallback(words) {
   const hour=Number(match[1])||['one','two','three','four','five'].indexOf(match[1].toLowerCase())+1;
   return {hour,label:'tomorrow around '+hour+' PM',text:'Tomorrow around '+hour+' PM, got it. Drive safe.'};
 }
+function signedInTaxes(words,firstName) {
+  if(!firstName||!/\b(?:already |i )?(?:logged|signed) in\b/i.test(words)||
+    /\b(?:not|haven.t|can.t|sorry)\b.{0,20}\b(?:log|sign)/i.test(words)||
+    !/\b(?:stuck|need help|trouble|working on)\b.{0,55}\b(?:taxes|tax returns?|tax section)\b/i.test(words))return false;
+  const normalized=String(words).toLowerCase().replace(/[’']/g,'');
+  const name=String(firstName).toLowerCase().replace(/[’']/g,'').trim();
+  return normalized.includes('this is '+name)||normalized.includes('im '+name)||normalized.includes(name+' speaking')||
+    /^\s*(?:speaking|that.s me)\b/i.test(words);
+}
+function availabilityAsked(previous) {
+  return /is now a good time|es buen momento para hablar/i.test(previous||'');
+}
 function directAnswer(words,{language='en',state=null,websiteRequest=false}={}) {
   const es=language==='es';
+  const rateOrApproval=/interest rate|rate can|apr|be approved|get approved|tasa|aprueb/i.test(words);
+  const credit=/\b(?:580|credit score|puntaje de cr[eé]dito)\b/i.test(words);
+  const outsideNumber=/\b(?:phone number|n[uú]mero de tel[eé]fono)\b/i.test(words)&&/florida housing|county|georgia dream|agency|condado|agencia/i.test(words);
+  if(rateOrApproval&&(credit||outsideNumber))return [
+    es?'El equipo de Doug revisa las tasas y la aprobación con usted.':"Doug's team goes over rates and approval with you.",
+    credit?(es?'PREPHUB le ayuda a acercarse al puntaje que suelen buscar los programas.':'PREPHUB can help you work toward the score programs usually look for.'):null,
+    outsideNumber?(es?'Le ayudaremos con eso aquí mismo.':"We'll help you with that right here."):null
+  ].filter(Boolean).join(' ');
   if(/\b(?:robot|a\.?i\.?|artificial intelligence|are you (?:a )?(?:human|real person|automated)|persona real|inteligencia artificial)\b/i.test(words))
     return es?'Sí, soy Daisy, la asistente de inteligencia artificial de Doug en DPA Help Center.':"Yes, I'm Daisy, Doug's AI assistant with the DPA Help Center.";
   if(/\b(?:how did you get|where did you get).{0,20}(?:number|information)|\bscam\b|estafa|c[oó]mo (?:consigui[oó]|tiene) mi n[uú]mero/i.test(words))return es?
@@ -353,4 +373,4 @@ function createAudioGate(play) {
   };
 }
 
-module.exports={REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,createAudioGate,isDpaLink,spanish,isQuestion,LOGIN_CHECK,LOGIN_ANSWER,loginQuestion,signedIn,locationQuestion,inboundNext,assistanceLine,amountViolation,callerPlace,answerTooLong,spokenAnswer,directAnswer,stopRequest,callerName,nameQuestion,drivingCallback};
+module.exports={REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,createAudioGate,isDpaLink,spanish,isQuestion,LOGIN_CHECK,LOGIN_ANSWER,loginQuestion,signedIn,locationQuestion,inboundNext,assistanceLine,amountViolation,callerPlace,answerTooLong,spokenAnswer,directAnswer,stopRequest,callerName,nameQuestion,drivingCallback,signedInTaxes,availabilityAsked};
