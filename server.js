@@ -6393,6 +6393,10 @@ mediaServer.on("connection", (twilioSocket) => {
   }
 
   function requestAssistantResponse(options = {}) {
+    if(programContext.language==="es")options={...options,response:{...options.response,instructions:
+      "Respond only in Spanish for the rest of the call. Translate the existing script faithfully and preserve all guardrails. "+
+      (options.response?.instructions||"Continue the approved script.").replace("Say exactly:","Translate and say:")}};
+
     if (
       currentCallIsTerminal() &&
       options.allowTerminalClosing !== true
@@ -6500,12 +6504,13 @@ return true;
     responseReminderCount = 0;
   }
 
-  const programContext={questions:0,state:null};
+  const programContext={questions:0,state:null,language:"en"};
   async function processCompletedCustomerTranscript(
     transcript,
     beganWhileAssistantSpeaking = false
   ) {
     if (currentCallIsTerminal()) return;
+    if(programPolicy.spanish(transcript))programContext.language="es";
     const intent=programPolicy.programIntent(transcript);
     programContext.state=programPolicy.stateOf(transcript)||programContext.state||programPolicy.stateOf(call?.payload?.state);
     if(intent||transcript==='[Private financial details omitted]'){
