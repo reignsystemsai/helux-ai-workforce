@@ -1,6 +1,6 @@
 'use strict';
 const WebSocket=require('ws');
-const {REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,spanish,isQuestion,LOGIN_CHECK,loginQuestion,signedIn,inboundNext}=require('./program-policy');
+const {REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,spanish,isQuestion,LOGIN_CHECK,loginQuestion,signedIn,inboundNext,callerPlace,answerTooLong,spokenAnswer}=require('./program-policy');
 const {requestsDougTransfer,inDougBusinessHours,CALLBACK_LINE}=require('./doug-transfer');
 
 const examples={
@@ -16,7 +16,7 @@ const examples={
   finish_website_help:'would return to the pending script step'
 };
 
-function realtimeText({model,key,instructions,tools,history,simulate,fallback,language='en',connect=(url,options)=>new WebSocket(url,options)}) {
+function realtimeText({model,key,instructions,tools,history,simulate,fallback,brief=false,language='en',connect=(url,options)=>new WebSocket(url,options)}) {
   return new Promise((resolve,reject)=>{
     const ws=connect('wss://api.openai.com/v1/realtime?model='+encodeURIComponent(model),{headers:{Authorization:'Bearer '+key}});
     const actions=[];
@@ -61,11 +61,11 @@ function realtimeText({model,key,instructions,tools,history,simulate,fallback,la
         const text=output.flatMap(item=>item.content||[]).filter(item=>item.type==='output_text')
           .map(item=>item.text||'').join(' ').trim();
         if(!text)return finish(Error('Daisy returned an empty practice turn'));
-        if(blocksSpeech(text)||language==='es'&&/^(?:yes|sure|thank you|you can|were you|what|before we|let.s|the|we |i |goodbye)\b/i.test(text)){
+        if(blocksSpeech(text)||brief&&answerTooLong(text)||language==='es'&&/^(?:yes|sure|thank you|you can|were you|what|before we|let.s|the|we |i |goodbye)\b/i.test(text)){
           if(fallback)return finish(null,{text:fallback,actions});
           if(!retried){
             retried=true;
-            return respond(instructions+'\nRetry your last turn. Give the actual safe script line, with no filler.'+
+            return respond(instructions+'\nRetry with the actual answer in at most two short sentences, without preamble, repeat, or thinking aloud. Then give the existing next script question if needed.'+
               (language==='es'?' Write the entire reply in Spanish.':''));
           }
           return finish(Error('Daisy could not give a safe scripted response'));
@@ -105,8 +105,8 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
     try{
       const words=last.text;
       const callerHistory=history.filter(item=>item.role==='user');
-      const state=stateOf(words)||callerHistory.slice(0,-1).reverse().map(item=>stateOf(item.text)).find(Boolean)||
-        stateOf(payload.state)||stateOf(payload.preparation_context?.intake?.state)||stateOf(payload.preparation_context?.intake?.zip);
+      const state=[...callerHistory].reverse().map(item=>callerPlace(item.text)?.state).find(Boolean)||
+        stateOf(payload.state)||stateOf(payload.preparation_context?.intake?.state)||stateOf(payload.preparation_context?.intake?.zip)||stateOf(words);
       const pending=previous.match(/[^.!?]*\?\s*$/)?.[0]?.trim();
       const context={state,language,questions:Math.max(0,Math.min(2,Number(body.program_questions)||0)),
         referralUsed:history.some(item=>item.role==='assistant'&&/Doug.s team will go over that|equipo de Doug puede revisar/i.test(item.text))};
@@ -132,7 +132,7 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
       if(answer){
         if(outbound||login){
           if(language==='en'||!pending||blocksSpeech(pending))
-            return reply(answer+(language==='en'&&pending&&!blocksSpeech(pending)?' '+pending:''),{program_questions:context.questions});
+            return reply(spokenAnswer(answer,language==='en'?pending:null),{program_questions:context.questions});
           directive='Say this answer, then translate and return to the same pending script question: '+JSON.stringify({answer,pending});
         }else directive='Start with this verified answer exactly: '+JSON.stringify(answer)+
           '. Then continue the next safe line in the existing inbound script, using the state already stated. Do not repeat the prior question or add a new question.';
@@ -145,8 +145,8 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
         '\nThis is a TEST. Render the same caller-facing dialogue as text. Tool results are simulations. Do not say a real action ran. '+
         (language==='es'?'Use only Spanish for every remaining turn. ':'')+
         (state?'The caller has indicated this state: '+state+'. Do not ask again. ':'')+directive;
-      const fallback=login&&!loginConfirmed?LOGIN_CHECK[language]:next&&[answer,next].filter(Boolean).join(' ');
-      const result=await realtimeText({model,key,instructions:prompt,tools,history,language,fallback,simulate:name=>({
+      const fallback=login&&!loginConfirmed?spokenAnswer(answer,LOGIN_CHECK[language]):next&&spokenAnswer(answer,next);
+      const result=await realtimeText({model,key,instructions:prompt,tools,history,language,fallback,brief:!turn?.scriptLine&&isQuestion(words),simulate:name=>({
         action:examples[name]||('would run '+name.replaceAll('_',' ').slice(0,80)),
         result:name==='get_prephub_status'?{ok:true,simulated:true,progress:payload.preparation_context?.intake||{}}:
           {ok:true,success:true,simulated:true,message:'Practice only'}
