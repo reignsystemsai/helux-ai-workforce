@@ -1474,6 +1474,8 @@ function resolveSessionCallPhase(call, attempt = null) {
   return "CALL_ONE";
 }
 
+const {loadPrephubCallSnapshot,prephubSnapshotInstructions}=require('./prephub-call-snapshot');
+
 function buildDouglasDaisyInstructions(call, sessionCallPhase) {
   const lead = call.payload || {};
   const result = normalizeDaisyAnswers(call.result || {});
@@ -1561,7 +1563,7 @@ income_submitted:
       return script.replaceAll(`{${name}}`, String(value));
     },
     DOUGLAS_DAISY_SCRIPT
-  );
+  )+prephubSnapshotInstructions(call.result?.prephub_snapshot);
 }
 
 const DOUG_TOOLS = [
@@ -4906,6 +4908,8 @@ async function placeTwilioCall(call, options = {}) {
     attempt_id: attempt.attempt_id
   });
   logOutboundCallFinalEligibility(refreshedCall, resolvedCallReason);
+  const prephubSnapshot = await loadPrephubCallSnapshot({phone:refreshedCall.phone,key:HELUX_API_KEY});
+  await mergeCallResult(refreshedCall.call_id,{prephub_snapshot:prephubSnapshot});
 
   try {
     const twilioCall = await twilioClient.calls.create({
