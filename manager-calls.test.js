@@ -11,10 +11,10 @@ test('new media route is isolated and requires the per-call token before connect
 async function liveSession(f){await f.routes.get('POST /api/v1/manager/calls')({body:f.payload},f.response());const c=f.records.get(f.payload.action_id),socket=new FakeSocket();f.service.handleUpgrade({url:'/api/v1/manager/media'},socket,null);await socket.emitAsync('message',JSON.stringify({event:'start',start:{customParameters:{action_id:c.action_id,token:c.stream_token},callSid:c.call_sid,streamSid:'MZ-test'}}));const ai=FakeSocket.instances.at(-1);await ai.emitAsync('open');return {c,socket,ai};}
 const event=(socket,data)=>socket.emitAsync('message',JSON.stringify(data));
 async function noticePlayed(f,session){await event(session.ai,{type:'response.created'});await event(session.ai,{type:'response.output_audio_transcript.done',item_id:'notice-1',transcript:f.api.RECORDING_NOTICE+' Is now a good time?'});await event(session.ai,{type:'response.done'});await event(session.socket,{event:'mark',mark:{name:'manager-recording-notice'}});}
-test('recording starts after played notice and affirmative continuation, without a separate permission question',async()=>{const f=fixture(),session=await liveSession(f),{ai,c,socket}=session;assert.equal(ai.sent[0].session.audio.output.voice,'marin');await event(ai,{type:'response.function_call_arguments.done',name:'recording_consent',call_id:'early',arguments:'{"consent":true}'});assert.equal(f.counts.recordings,0);await noticePlayed(f,session);assert.equal(f.counts.recordings,0);await event(ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'yes-1',transcript:'Yes, now is fine.'});assert.equal(f.counts.recordings,1);assert.equal(c.result.recording_consent_source,'notice_and_affirmative_continuation');assert.ok(c.result.recording_notice_delivered_at);await event(ai,{type:'response.function_call_arguments.done',name:'finish_call',call_id:'finish',arguments:JSON.stringify({outcome:'interested',summary:'Requested help choosing next step',next_action:'Owner to follow up'})});assert.equal(c.result.outcome,'interested');assert.ok(c.transcript.some(t=>t.text==='Yes, now is fine.'));socket.close();});
+test('recording starts after played notice and affirmative continuation, without a separate permission question',async()=>{const f=fixture(),session=await liveSession(f),{ai,c,socket}=session;assert.equal(ai.sent[0].session.audio.output.voice,'marin');await event(ai,{type:'response.function_call_arguments.done',name:'recording_consent',call_id:'early',arguments:'{"consent":true}'});assert.equal(f.counts.recordings,0);await noticePlayed(f,session);assert.equal(f.counts.recordings,0);await event(ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'yes-1',transcript:'Yes, now is fine.'});await new Promise(setImmediate);assert.equal(f.counts.recordings,1);assert.equal(c.result.recording_consent_source,'notice_and_affirmative_continuation');assert.ok(c.result.recording_notice_delivered_at);await event(ai,{type:'response.function_call_arguments.done',name:'finish_call',call_id:'finish',arguments:JSON.stringify({outcome:'interested',summary:'Requested help choosing next step',next_action:'Owner to follow up'})});assert.equal(c.result.outcome,'interested');assert.ok(c.transcript.some(t=>t.text==='Yes, now is fine.'));socket.close();});
 test('silence, unclear replies, and objections do not start a recording',async()=>{const f=fixture(),session=await liveSession(f);await noticePlayed(f,session);await event(session.ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'unclear',transcript:'It is seventeen.'});assert.equal(f.counts.recordings,0);await event(session.ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'no',transcript:"I do not want to be recorded."});assert.equal(f.counts.recordings,0);assert.equal(session.c.result.recording_declined,true);session.socket.close();});
 test('an interrupted recording notice does not authorize recording',async()=>{const f=fixture(),session=await liveSession(f);await event(session.ai,{type:'response.created'});await event(session.ai,{type:'input_audio_buffer.speech_started'});await event(session.ai,{type:'response.output_audio_transcript.done',transcript:f.api.RECORDING_NOTICE});await event(session.ai,{type:'response.done'});await event(session.socket,{event:'mark',mark:{name:'manager-recording-notice'}});await event(session.ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'yes',transcript:'Yes.'});assert.equal(f.counts.recordings,0);session.socket.close();});
-test('a later objection stops an existing recording',async()=>{const f=fixture(),session=await liveSession(f);await noticePlayed(f,session);await event(session.ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'yes',transcript:'No problem, go ahead.'});assert.equal(f.counts.recordings,1);await event(session.ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'stop',transcript:'Please stop recording.'});assert.equal(f.counts.stops,1);assert.ok(session.c.result.recording_withdrawn_at);session.socket.close();});
+test('a later objection stops an existing recording',async()=>{const f=fixture(),session=await liveSession(f);await noticePlayed(f,session);await event(session.ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'yes',transcript:'No problem, go ahead.'});await new Promise(setImmediate);assert.equal(f.counts.recordings,1);await event(session.ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'stop',transcript:'Please stop recording.'});assert.equal(f.counts.stops,1);assert.ok(session.c.result.recording_withdrawn_at);session.socket.close();});
 test('the standard opening identifies Daisy and company without a forced AI announcement',()=>{const f=fixture(),instructions=f.api.callInstructions(f.payload);assert.ok(!instructions.includes('identify yourself as an AI assistant'));assert.ok(!instructions.includes('Explain that you are an AI assistant'));assert.match(instructions,/answer truthfully/);assert.match(instructions,/Do not ask a separate recording-permission question/);});
 
 test('explicit owner-authorized manager call dispatches without fabricating customer verification',async()=>{const f=fixture();delete f.payload.permission_verified;f.payload.owner_authorized=true;const r=f.response();await f.routes.get('POST /api/v1/manager/calls')({body:f.payload},r);assert.equal(r.statusCode,200);assert.equal(f.counts.calls,1);});
@@ -454,4 +454,32 @@ test('Round 2 confirms once, answers during login and retains the saved step',()
  const login=f.api.nextGuidedTurn('email_login','Do I need a password?',f.payload);
  assert.equal(login.stage,'email_login');
  assert.match(login.scriptLine,/secure sign-in button/);
+});
+
+test('re-engagement sends during the call without waiting for transcript storage and checks the send result', async()=>{
+ for(const accepted of [true,false]){
+  let finishTranscript;
+  const stalledTranscript=new Promise(resolve=>{finishTranscript=resolve;});
+  const f=fixture({mailAccepted:accepted,transcriptDeferred:stalledTranscript});
+  f.payload.caller_settings={version:11,settings:{script_delivery:'verbatim',recording_mode:'off'}};
+  f.payload.script.script_text='Are you still thinking about buying? [PREPHUB:reengagement_login]';
+  const {ai,socket}=await liveSession(f);
+  try{
+   await event(ai,{type:'response.output_audio_transcript.done',item_id:'opening',transcript:'Are you still thinking about buying?'});
+   await event(ai,{type:'response.done'});
+   await event(ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'buyer',transcript:'Yes.'});
+   await new Promise(resolve=>setImmediate(resolve));
+   assert.match(f.counts.lastFetch.url,/prephub-intake$/);
+   assert.equal(f.counts.lastFetch.body.caller_action_id,f.payload.action_id);
+   const before=ai.sent.filter(e=>e.type==='response.create').at(-1);
+   assert.match(before.response.instructions,/down payment slash closing costs/);
+   assert.doesNotMatch(before.response.instructions,/check your inbox/);
+   finishTranscript();
+   await new Promise(resolve=>setImmediate(resolve));
+   await event(ai,{type:'response.done'});
+   const reply=ai.sent.filter(e=>e.type==='response.create').at(-1).response.instructions;
+   if(accepted)assert.match(reply,/I just sent a fresh PREPHUB sign-in email/);
+   else assert.match(reply,/couldn’t confirm that a fresh email went out/);
+  } finally{finishTranscript();socket.close();}
+ }
 });
