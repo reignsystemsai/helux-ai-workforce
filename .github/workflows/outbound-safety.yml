@@ -1,0 +1,28 @@
+name: Outbound safety checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  outbound-safety:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run check
+      - name: Check dispatch authorization and call recovery
+        run: |
+          node --test outbound-dispatch-gate.test.js call-monitor.test.js call-recovery.test.js
+          node --test --test-name-pattern='approved dynamic brief dispatches once|disabled outbound and missing permission|provider refuses to dial when the centralized guard denies the call' manager-calls.test.js
