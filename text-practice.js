@@ -84,7 +84,7 @@ function realtimeText({model,key,instructions,tools,history,simulate,fallback,br
 }
 
 function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,instructions,opening,tools,stageTurn}) {
-  app.post('/api/v1/manager/text-practice',authenticateHelux,async(req,res)=>{
+  const handle=async(req,res)=>{
     const body=req.body||{};
     if(body.mode!==mode||body.test_only!==true||!key)return res.status(422).json({error:'Choose a test-only practice mode'});
     const payload=body.payload||{},outbound=mode==='outbound';
@@ -208,6 +208,12 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
       console.error('Daisy text practice failed',mode,error.message);
       return res.status(503).json({error:'Daisy’s practice response was unavailable. Try that turn again.'});
     }
-  });
+  };
+  app.post('/api/v1/manager/text-practice',authenticateHelux,handle);
+  return async body=>{
+    let status=200;
+    const result={status(code){status=code;return this;},json(value){return {status,...value};}};
+    return await handle({body},result);
+  };
 }
 module.exports={registerTextPractice,realtimeText};

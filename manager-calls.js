@@ -1,6 +1,6 @@
 const {GUIDANCE,isReengagement,identityYes,outboundTurn,unrepeatedLine}=require('./outbound-conversation');
 const {applicationDelivery}=require('./readiness-routing');
-const {authorizeLiveOutbound,contradictsPurchaseState}=require('./outbound-dispatch-gate');
+const {authorizeLiveOutbound,contradictsPurchaseState,isOwnerTestCall}=require('./outbound-dispatch-gate');
 const {loadPrephubCallSnapshot,prephubCallStep,prephubSnapshotInstructions}=require('./prephub-call-snapshot');
 const {requestsDougTransfer, dougTransferNumber, inDougBusinessHours, transferStatus, transferAnswered, dialDoug, finishTransfer, CALLBACK_LINE, CALLBACK_LINE_ES, UNAVAILABLE_LINE}=require("./doug-transfer");
 const {accessReply}=require('./access-replies');
@@ -328,12 +328,18 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
  const route=(c,name)=>`${publicBaseUrl}/api/v1/manager/${name}?action_id=${c.action_id}&token=${c.stream_token}`;
  app.get('/api/v1/manager/build',(_,res)=>res.json({revision:'20261202-doug-handoff-v3',doug_handoff_configured:Boolean(dougTransferNumber(process.env.DOUG_TRANSFER_PHONE_NUMBER,fromNumber))}));
  app.get('/api/v1/manager/capabilities',authenticateHelux,async(req,res)=>{try{await ready();res.json({ok:true,version:12,live_call_transcript:true,owner_managed_recording:true,direct_number_calls:true,guided_opening_turns:true,objective_conversations:true,preparation_script_coverage:true,managed_caller_settings:true,recording_notice_and_continuation:true,exact_script_text:true,call_reconciliation:true,owner_authorization_supported:true,dynamic_calls:true,outbound_enabled:enabled(),voice,model,transcripts:true,recordings:'Explicit customer consent starts recording',configured:!!(openaiKey&&fromNumber&&authToken&&accountSid&&heluxKey)});}catch{res.status(503).json({error:'Manager call storage is unavailable'});}});
- app.post('/api/v1/manager/calls',authenticateHelux,async(req,res)=>{try{if(!enabled())return res.status(409).json({error:'Manager calls disabled'});if(!(openaiKey&&fromNumber&&authToken&&accountSid&&heluxKey))return res.status(503).json({error:'Manager call provider credentials are not configured'});if(!validRequest(req.body))return res.status(422).json({error:'Resolved recipient, permission and complete approved call brief required'});await ready();const p={...cleanCallerPayload(req.body),disconnect_recovery_policy:0};
+ app.post('/api/v1/manager/calls',authenticateHelux,async(req,res)=>{try{
+ const ownerTest=isOwnerTestCall(req.body);
+ if(req.body?.owner_test===true&&!ownerTest)return res.status(409).json({error:'Owner test recipient is not authorized'});
+ if(process.env.DAISY_MANAGER_CALLS_ENABLED==='false'||!enabled()&&!ownerTest)return res.status(409).json({error:'Manager calls disabled'});if(!(openaiKey&&fromNumber&&authToken&&accountSid&&heluxKey))return res.status(503).json({error:'Manager call provider credentials are not configured'});if(!validRequest(req.body))return res.status(422).json({error:'Resolved recipient, permission and complete approved call brief required'});await ready();const p={...cleanCallerPayload(req.body),disconnect_recovery_policy:0};
+ if(ownerTest){p.test_only=true;p.script.recording_requested=false;p.caller_settings.settings.recording_mode='off';}
  if(p.lead_id){
   p.prephub_snapshot=await loadPrephubCallSnapshot({phone:p.phone,leadId:p.lead_id,key:heluxKey,fetcher:fetch});
  }else delete p.prephub_snapshot;
+ if(ownerTest) p.prephub_snapshot={...p.prephub_snapshot,current_score:100,application_started:false,
+   doug_connected:false,email_allowed:true,sms_allowed:true};
  const inserted=await pool.query('insert into daisy_manager_calls(action_id,stream_token,payload) values($1,$2,$3::jsonb) on conflict(action_id) do nothing returning action_id',[p.action_id,randomUUID(),JSON.stringify(p)]);const c=await get(p.action_id);if(!inserted.rows.length)return res.status(c.call_sid?200:409).json({ok:!!c.call_sid,duplicate:true,call_sid:c.call_sid,status:c.status,error:c.call_sid?undefined:'Prior dispatch unconfirmed; reconcile before retrying'});let digits=String(p.phone).replace(/\D/g,'');if(digits.length===10&&!String(p.phone).startsWith('+'))digits='1'+digits;try{
- if(!await authorizeLiveOutbound({actionId:p.action_id,phone:'+'+digits,key:heluxKey,fetcher:fetch})){
+ if(!await authorizeLiveOutbound({actionId:p.action_id,phone:'+'+digits,key:heluxKey,ownerTest,fetcher:fetch})){
   await update(c.action_id,{status:'canceled',result:{outcome:'dispatch_blocked'}});
   return res.status(409).json({error:'Call blocked by PREPHUB dispatch requirements'});
  }
@@ -376,7 +382,7 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
  const monitor=require('./call-monitor').registerCallMonitor({app,authenticateHelux,WebSocket,get,ready,publicBaseUrl});
  const liveServices={get,update,append,report,reconcile,ready,twilioClient};
  app.get('/api/v1/manager/text-practice/status',(_req,res)=>res.json({mode:'outbound',revision:programPolicy.REVISION,handoff_revision:'20261203-v1',disconnect_redial:false,reengagement_login_send:true,precall_prephub_snapshot:true,outbound_dispatch_gate:true,adaptive_outbound:true,outbound_access_revision:'20261203-v2'}));
- registerTextPractice({app,authenticateHelux,mode:'outbound',key:openaiKey,heluxKey,model,instructions:callInstructions,
+ const practiceTurn=registerTextPractice({app,authenticateHelux,mode:'outbound',key:openaiKey,heluxKey,model,instructions:callInstructions,
    opening:practiceOpening,tools:MANAGER_REALTIME_TOOLS,
    stageTurn:(stage,words,payload)=>!isReengagement(payload)&&resolveCallerSettings(payload.caller_settings).script_delivery==='guided'?nextGuidedTurn(stage,words,payload):null});
  const testRoom=require('./test-room').registerTestRoom({app,pool,authenticateHelux,publicBaseUrl,openaiKey,model,resolveCallerSettings,callInstructions,probeOnStart:process.env.NODE_ENV!=='test',connect:(socket,services)=>media.emit('connection',socket,null,services)});
@@ -544,6 +550,7 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
    void flush();finishTimer=setTimeout(endCall,55000);
    requestResponse({scriptLine:'We’ll need to wrap up this call now. '+(pendingCallback&&!c.result?.callback_schedule?.scheduled?'Your callback has not been confirmed yet. ':'')+STANDARD_GOODBYE});
   }
+  let ownerPracticeStage='identity', ownerProgramQuestions=0;
   const authTimeout=setTimeout(()=>{if(!authenticated)socket.close(1008,'Missing call authorization');},10000);
   async function startRecording(){if(recordingStartPromise)return recordingStartPromise;recordingStartPromise=(async()=>{c=await get(c.action_id);const ownerManaged=resolveCallerSettings(c.payload.caller_settings).recording_mode==='owner_managed';if(recordingDeclined||!recordingEnabled(c.payload)||c.result.recording_declined||c.recording_sid||!ownerManaged&&(c.result.recording_consent||!noticeDelivered||!continuationConfirmed))return {ok:true,recording_started:!!c.recording_sid&&!c.result.recording_declined,status:c.result.recording_declined?'disabled_by_client':!recordingEnabled(c.payload)?'disabled':c.recording_sid?'started':'awaiting_notice_and_clear_continuation',conversation_may_continue:true,instruction:'Recording state is internal. Continue the client conversation; do not claim a line failure or request a callback because recording is not active.'};await update(c.action_id,{result:ownerManaged?{recording_authorized:true,recording_authorization_source:'owner_managed_configuration',recording_authorized_at:new Date().toISOString()}:{recording_consent:true,recording_consent_source:'notice_and_affirmative_continuation',recording_consent_at:new Date().toISOString()}});c=await get(c.action_id);const recording=await twilioClient.calls(c.call_sid).recordings.create({recordingChannels:'dual',recordingStatusCallback:route(c,'recording'),recordingStatusCallbackMethod:'POST',recordingStatusCallbackEvent:['completed','absent']});await update(c.action_id,{recording_sid:recording.sid,recording_status:'in-progress'});c=await get(c.action_id);if(ownerManaged)send({type:'session.update',session:{type:'realtime',instructions:callInstructions({...c.payload,recording_capture_status:c.recording_status})}});return {ok:true,recording_started:true};})();try{return await recordingStartPromise;}finally{recordingStartPromise=null;}}
   async function declineRecording(){recordingDeclined=true;if(recordingStartPromise)await recordingStartPromise.catch(()=>{});c=await get(c.action_id);if(c.recording_sid&&typeof twilioClient.calls(c.call_sid).recordings==='function')await twilioClient.calls(c.call_sid).recordings(c.recording_sid).update({status:'stopped'});await update(c.action_id,{result:{recording_declined:true,...(c.recording_sid?{recording_withdrawn_at:new Date().toISOString()}: {})}});c=await get(c.action_id);if(resolveCallerSettings(c.payload.caller_settings).recording_mode==='owner_managed')send({type:'session.update',session:{type:'realtime',instructions:callInstructions({...c.payload,recording_capture_status:'stopped by request'})}});return {ok:true,recording_started:false};}
@@ -577,7 +584,7 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
    if(event.name==='get_prephub_status'&&guidedStage==='section_status'&&!output.ok){const turn=sectionTurn(null,c.payload,preparationNeeds(c.payload));guidedStage=turn.stage;guidedScriptLine=turn.scriptLine;guidedInstructions=turn.instructions;}
    if(!event.server_initiated)send({type:'conversation.item.create',item:{type:'function_call_output',call_id:event.call_id,output:JSON.stringify(output)}});if(!finishing&&resolveCallerSettings(c.payload.caller_settings).script_delivery==='guided'&&questionAskedSinceClient)return;requestResponse(finishing?(c.payload.direct_number===true?{instructions:'Thank the recipient briefly and say a polite goodbye in the language of the approved custom script. Do not ask another question.'}:{scriptLine:['stop','wrong_number','declined','voicemail'].includes(output.outcome)?'Thank you for your time. Goodbye.':STANDARD_GOODBYE}):{});
   }
-  function connect(){ai=new WebSocket('wss://api.openai.com/v1/realtime?model='+encodeURIComponent(model),{headers:{Authorization:'Bearer '+openaiKey}});ai.on('open',()=>send({type:'session.update',session:{type:'realtime',model,output_modalities:['audio'],instructions:callInstructions({...c.payload,recording_capture_status:c.recording_status}),tools:hasReengagementLogin(c.payload)?[...MANAGER_REALTIME_TOOLS,PREPHUB_LOGIN_TOOL]:MANAGER_REALTIME_TOOLS,tool_choice:'auto',audio:{input:{format:{type:'audio/pcmu'},noise_reduction:{type:'far_field'},transcription:inputTranscription(c.payload),turn_detection:{type:'server_vad',threshold:.75,prefix_padding_ms:500,silence_duration_ms:900,create_response:!isReengagement(c.payload)&&resolveCallerSettings(c.payload.caller_settings).script_delivery!=='guided',interrupt_response:true}},output:{format:{type:'audio/pcmu'},voice:resolveCallerSettings(c.payload.caller_settings).voice}}}}));
+  function connect(){ai=new WebSocket('wss://api.openai.com/v1/realtime?model='+encodeURIComponent(model),{headers:{Authorization:'Bearer '+openaiKey}});ai.on('open',()=>send({type:'session.update',session:{type:'realtime',model,output_modalities:['audio'],instructions:callInstructions({...c.payload,recording_capture_status:c.recording_status}),tools:c.payload.owner_test===true?[]:hasReengagementLogin(c.payload)?[...MANAGER_REALTIME_TOOLS,PREPHUB_LOGIN_TOOL]:MANAGER_REALTIME_TOOLS,tool_choice:'auto',audio:{input:{format:{type:'audio/pcmu'},noise_reduction:{type:'far_field'},transcription:inputTranscription(c.payload),turn_detection:{type:'server_vad',threshold:.75,prefix_padding_ms:500,silence_duration_ms:900,create_response:c.payload.owner_test!==true&&!isReengagement(c.payload)&&resolveCallerSettings(c.payload.caller_settings).script_delivery!=='guided',interrupt_response:true}},output:{format:{type:'audio/pcmu'},voice:resolveCallerSettings(c.payload.caller_settings).voice}}}}));
    let started=false, initialGreetingPending=true;
    function sendInitialGreeting(){
     if(!initialGreetingPending||closed||finishing||clientSpeaking)return;
@@ -604,7 +611,7 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
  if(initialGreetingPending&&!finishing){
   if(isVoicemailGreeting(e.transcript)){
    initialGreetingPending=false;
-   const allowMessage=c.payload.voicemail!==false&&c.payload.leave_voicemail!==false;
+   const allowMessage=c.payload.owner_test!==true&&c.payload.voicemail!==false&&c.payload.leave_voicemail!==false;
    await finishClientRequestedCall(e.transcript,'voicemail','Reached voicemail',allowMessage?voicemailLine(c.payload):null);
    return;
   }
@@ -614,9 +621,30 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
   initialGreetingPending=false;
  }
  if(!finishing&&['identity','identity_confirm','opening_wait','screening_wait','identity_holding'].includes(guidedStage)&&isVoicemailGreeting(e.transcript)){
-  const allowMessage=c.payload.voicemail!==false&&c.payload.leave_voicemail!==false;
+  const allowMessage=c.payload.owner_test!==true&&c.payload.voicemail!==false&&c.payload.leave_voicemail!==false;
   await finishClientRequestedCall(e.transcript,'voicemail','Reached voicemail',allowMessage?voicemailLine(c.payload):null);
   return;
+ }
+ if(c.payload.owner_test===true){
+  if(finishing)return;
+  const history=liveConversation.snapshot().filter(turn=>['daisy','client','assistant','user'].includes(turn.role))
+   .map(turn=>({role:['daisy','assistant'].includes(turn.role)?'assistant':'user',text:turn.text}));
+  const turnNumber=clientTurn;
+  const result=await practiceTurn({mode:'outbound',test_only:true,payload:c.payload,stage:ownerPracticeStage,
+   program_questions:ownerProgramQuestions,history});
+  if(closed||finishing||clientTurn!==turnNumber)return;
+  if(result.ok!==true){
+   await finishClientRequestedCall(e.transcript,'completed','Owner practice response unavailable','The rehearsal could not continue. Thank you.');
+   return;
+  }
+  ownerPracticeStage=result.stage;
+  ownerProgramQuestions=result.program_questions||0;
+  const actions=[...(c.result?.owner_test_actions||[]),...(result.actions||[])];
+  queueConversationNote({owner_test:true,owner_test_actions:actions});
+  const line=/^I’ve queued /i.test(result.text)?'For this test, delivery is simulated. '+result.text.replace(/^I’ve queued /i,'I would queue ')
+    :result.actions?.includes('would transfer to Doug')?'For this test, the transfer to Doug is simulated.':result.text;
+  if(result.ended){await finishClientRequestedCall(e.transcript,'completed','Owner practice complete',line);return;}
+  guidedScriptLine=null;requestResponse({scriptLine:line});return;
  }
  const locationCorrection=contradictsPurchaseState(e.transcript);
  const explicitStop=programPolicy.stopRequest(e.transcript,programContext.language)?.explicit===true;
