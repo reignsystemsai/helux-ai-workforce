@@ -2,6 +2,8 @@
 const {isVoicemailGreeting,voicemailLine}=require('./identity-flow');
 const {GUIDANCE,isReengagement,outboundTurn,unrepeatedLine}=require('./outbound-conversation');
 const {contradictsPurchaseState}=require('./outbound-dispatch-gate');
+const {APPLICATION_URL,applicationDelivery}=require('./readiness-routing');
+const {callbackRequest}=require('./callback-request');
 const WebSocket=require('ws');
 const {REVISION,TEAM,POLICY,blocksSpeech,redactCaller,programIntent,programTurn,stateOf,spanish,isQuestion,LOGIN_CHECK,loginQuestion,signedIn,inboundNext,callerPlace,answerTooLong,spokenAnswer,directAnswer,stopRequest,callerName,nameQuestion,drivingCallback,signedInTaxes,availabilityAsked}=require('./program-policy');
 const {requestsDougTransfer,inDougBusinessHours,TRANSFER_LINE,CALLBACK_LINE,CALLBACK_LINE_ES}=require('./doug-transfer');
@@ -115,14 +117,27 @@ function registerTextPractice({app,authenticateHelux,mode,key,heluxKey,model,ins
     }
     const driving=outbound&&drivingCallback(last.text);
     if(driving)return reply(driving.text,{actions:['would book a callback '+driving.label,'would close the call'],ended:true});
+    if(outbound&&(stage==='callback_time'||/\bcall me (?:back )?(?:tomorrow|today|on|at)\b/i.test(last.text))){
+      const proposal=callbackRequest(last.text,payload,Date.now(),stage==='callback_time');
+      if(proposal?.missing)return reply(proposal.question,{stage:'callback_time'});
+      if(proposal)return reply('I can note '+proposal.label+' '+proposal.timezone+' for a callback. Thank you.',
+        {actions:['would request a callback at '+proposal.callback_at],ended:true});
+    }
     if(/\bwrong number\b/i.test(last.text))
       return reply(language==='es'?'Entendido. Hasta luego.':'Understood. Goodbye.',{actions:['would record the contact stop','would close the call'],ended:true});
     try{
       const words=last.text;
       if(outbound){
         if(isVoicemailGreeting(words)&&['identity','identity_confirm','opening_wait','screening_wait'].includes(stage))return reply(voicemailLine(payload),{actions:['would leave voicemail and end the call'],ended:true});
-        const turn=outboundTurn({words,history,payload,stage,identified:!['identity','identity_confirm','opening_wait','identity_introduced','identity_availability','opening_explained'].includes(stage),language});
-        if(turn)return reply(turn.line,{stage:turn.stage,actions:[...(turn.note?['would note the caller’s update']:[]),...(turn.action?[turn.action]:[])],ended:!!turn.close});
+        const turn=outboundTurn({words,history,payload,stage,identified:!['identity','identity_confirm','opening_wait','identity_introduced','identity_availability','opening_explained','application_identity'].includes(stage),language});
+        if(turn?.applicationChannel){
+          const allowed=turn.applicationChannel==='email'?payload.prephub_snapshot?.email_allowed===true:payload.prephub_snapshot?.sms_allowed===true;
+          const delivery=applicationDelivery({accepted:allowed,channel:turn.applicationChannel,language});
+          return reply(delivery.line,{stage:delivery.stage,actions:allowed?['would send the personal application link by '+turn.applicationChannel+' to '+APPLICATION_URL]:[]});
+        }
+        if(turn?.transferDoug)return reply(turn.line,{stage:turn.stage,actions:['would transfer to Doug'],ended:true});
+        if(turn)return reply(turn.line,{stage:turn.stage,actions:[...(turn.note?['would note the caller’s update']:[]),
+          ...(turn.alertDoug?['would alert Doug about the started application']:[]),...(turn.action?[turn.action]:[])],ended:!!turn.close});
       }
       const callerHistory=history.filter(item=>item.role==='user');
       const state=[...callerHistory].reverse().map(item=>callerPlace(item.text)?.state).find(Boolean)||

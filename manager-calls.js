@@ -1,4 +1,5 @@
 const {GUIDANCE,isReengagement,identityYes,outboundTurn,unrepeatedLine}=require('./outbound-conversation');
+const {applicationDelivery}=require('./readiness-routing');
 const {authorizeLiveOutbound,contradictsPurchaseState}=require('./outbound-dispatch-gate');
 const {loadPrephubCallSnapshot,prephubCallStep,prephubSnapshotInstructions}=require('./prephub-call-snapshot');
 const {requestsDougTransfer, dougTransferNumber, inDougBusinessHours, transferStatus, transferAnswered, dialDoug, finishTransfer, CALLBACK_LINE, CALLBACK_LINE_ES, UNAVAILABLE_LINE}=require("./doug-transfer");
@@ -626,12 +627,37 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
   const history=liveConversation.snapshot(), identified=c.payload.reengagement_identity_confirmed===true||
     !['identity','identity_confirm','opening_wait','identity_introduced','identity_availability','opening_explained'].includes(guidedStage);
   const turn=outboundTurn({words:e.transcript,history,payload:c.payload,stage:guidedStage,identified,language:programContext.language});
+  async function queueApplicationFollowup(channel){
+   if(rehearsal||c.payload.rehearsal_recording===true||c.payload.test_only===true)return false;
+   try{
+    const response=await fetch('https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/prephub-call-guide',{
+     method:'POST',headers:{'Content-Type':'application/json','x-helux-key':heluxKey},
+     body:JSON.stringify({action:'queue_application_followup',action_id:c.action_id,channel}),
+     signal:AbortSignal.timeout(6000),
+    });
+    return response.ok&&(await response.json()).queued===true;
+   }catch{return false;}
+  }
   if(turn){
    cancelLiveDecision();automaticWelcome=false;automaticWelcomeMarker=null;speechBlock=null;
    if(turn.note)queueConversationNote({reported_change:turn.note});
    if(turn.skipEmail)c.payload.prephub_login_confirmed=true;
    if(Object.hasOwn(turn,'state')){
     c.payload.state=turn.state; c.payload.purchase_state_disputed=!turn.state; programContext.state=turn.state;
+   }
+   if(turn.wrongRecipient){await finishClientRequestedCall(e.transcript,turn.wrongNumber?'wrong_number':'completed','Caller said they were not the intended recipient',turn.line);return;}
+   if(turn.applicationChannel){
+    guidedStage='application_delivery_pending';
+    const accepted=await queueApplicationFollowup(turn.applicationChannel);
+    if(closed||finishing||guidedStage!=='application_delivery_pending')return;
+    const delivery=applicationDelivery({accepted,channel:turn.applicationChannel,language:programContext.language});
+    guidedStage=delivery.stage;guidedScriptLine=null;
+    requestResponse({scriptLine:delivery.line});return;
+   }
+   if(turn.alertDoug)void queueApplicationFollowup('owner');
+   if(turn.transferDoug){
+    if(!rehearsal&&c.payload.test_only!==true&&c.payload.rehearsal_recording!==true){await handoffToDoug(e.transcript);return;}
+    guidedStage=turn.stage;requestResponse({scriptLine:turn.line});return;
    }
    if(turn.close){await finishClientRequestedCall(e.transcript,'completed','Caller did not confirm they could continue; no stop or callback recorded',turn.line);return;}
    if(turn.textLink){
@@ -685,7 +711,7 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
   programContext.state=programPolicy.callerPlace(e.transcript)?.state||programContext.state||leadState(c.payload);
   if(programContext.state)c.payload.state=programContext.state;
   const driving=programPolicy.drivingCallback(e.transcript);
-  if(driving){
+  if(driving||/\bcall me (?:back )?(?:tomorrow|today|on|at)\b/i.test(e.transcript)){
    const proposal=callbackRequest(e.transcript,c.payload);
    if(proposal&&!proposal.missing){await acceptRequestedCallback(proposal,e.transcript);return;}
   }
