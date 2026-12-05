@@ -102,3 +102,26 @@ test('moved to Texas gets a location response without a decline or a 100% pitch'
   assert.deepEqual(result.actions,['would note the caller’s update']);
   assert.doesNotMatch(result.text,/application|not interested/i);
 });
+
+test('the application link is never sent on a refusal or an ambiguous channel reply',async()=>{
+  for(const phrase of ['No email.', 'Do not text me.', 'Please do not send it.',
+    'No me envíe correo.', 'No quiero mensaje.', 'Email or text, I am not sure.', 'Yes.',
+    'Use text but do not use text.']){
+    const result=await practice()(phrase,'application_channel',[opening,answered]);
+    assert.deepEqual(result.actions,[],phrase);
+  }
+});
+
+test('honors affirmative and declined channel choices in English and Spanish',async()=>{
+  for(const [phrase,channel] of [
+    ['Please use text instead of email.','sms'],
+    ['Please use email instead of text.','email'],
+    ['Text please, no email.','sms'],
+    ['No text, email please.','email'],
+    ['Por mensaje en lugar de correo.','sms'],
+    ['Por correo en vez de mensaje.','email'],
+  ]){
+    const result=await practice()(phrase,'application_channel',[opening,answered]);
+    assert.match(result.actions[0]||'',new RegExp('by '+channel+'\\b'),phrase);
+  }
+});
