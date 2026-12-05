@@ -9,9 +9,29 @@ const talked = /\b(?:i(?:'ve)? (?:already )?(?:talked|spoke|spoken) (?:to|with) 
 const notTalked = /\b(?:never|haven't|have not|didn't|did not|not yet|todav[ií]a no)\b/i;
 const affirm = /^(?:yes|yep|yeah|s[ií]|correct|speaking)(?:[.! ,]|$)/i;
 const negative = /^(?:no|nope|not yet|todav[ií]a no)(?:[.! ,]|$)/i;
-const linkContext = /\b(?:link|it|please|yes|sure|enlace|s[ií]|favor)\b/i;
-const email = /\b(?:email|e-mail|correo)\b/i;
-const sms = /\b(?:text(?: message)?|sms|mensaje)\b/i;
+const emailWords = /\b(?:e-?mail|correo(?: electr[oó]nico)?)\b/i;
+const anyChannel = /\b(?:e-?mail|correo(?: electr[oó]nico)?|text(?: message)?|sms|mensaje(?: de texto)?)\b/gi;
+const affirmativeChoice = /^(?:yes[, ]+|yeah[, ]+|sure[, ]+|please[, ]+|s[ií][, ]+|por favor[, ]+)?(?:(?:please |just )?(?:use |send (?:it |me |me the link |the link )?(?:by |via )?|i (?:want|prefer)(?: it)? (?:by )?|(?:by|via|por) |env[ií](?:e|eme|amelo|alo) (?:el enlace )?(?:por )?|(?:prefiero|quiero) (?:por )?))?(?:e-?mail|correo(?: electr[oó]nico)?|text(?: message)?|sms|mensaje(?: de texto)?)(?: (?:me|please|por favor))?[.! ]*$/i;
+const refusal = /\b(?:no|not|don['’]?t|do not|never|stop|sin|ni|evite|no quiero|no me)\b/i;
+
+function requestedChannel(text) {
+  const voted = new Set(), declined = new Set();
+  const clauses = text.replace(/\b(?:instead of|rather than|en lugar de|en vez de)\s+/gi, ', no ')
+    .split(/[,;]|\s+(?:but|pero|and|y)\s+/i);
+  for (const [index, item] of clauses.entries()) {
+    const clause = item.trim();
+    const channels = [...clause.matchAll(anyChannel)].map(([word]) => emailWords.test(word) ? 'email' : 'sms');
+    if (refusal.test(clause)) {
+      for (const channel of channels) declined.add(channel);
+      if (!channels.length && !(index > 0 && /^no$/i.test(clause))) return {channel:null, declined, refused:true};
+    } else if (channels.length === 1 && affirmativeChoice.test(clause)) {
+      voted.add(channels[0]);
+    }
+  }
+  const choices = [...voted].filter(channel => !declined.has(channel));
+  const contradictory = [...voted].some(channel => declined.has(channel));
+  return {channel:choices.length===1&&!contradictory?choices[0]:null, declined, refused:declined.size>0};
+}
 
 function applicationTurn({text, stage, identified, snapshot, name, language, now}) {
   const es = language === 'es';
@@ -55,15 +75,18 @@ function applicationTurn({text, stage, identified, snapshot, name, language, now
   if (!ready && !statedCompletion && stage !== 'application_identity') return null;
   if (stage === 'application_link_sent') return null;
 
-  if (stage === 'application_channel' || ready && (nextStep.test(text) || statedCompletion)) {
-    const channel = email.test(text) ? 'email' : sms.test(text) ? 'sms' : null;
-    if (ready && channel && (stage === 'application_channel' || linkContext.test(text))) {
-      return {stage:'application_link_sent', applicationChannel:channel, line:line(
-        'I’ll request your personal application link by ' + (channel === 'sms' ? 'text' : 'email') + '.',
-        'Voy a solicitar el enlace de su solicitud por ' + (channel === 'sms' ? 'mensaje' : 'correo') + '.')};
-    }
+  if (stage === 'application_channel') {
+    const {channel, refused} = requestedChannel(text);
+    if (ready && channel) return {stage:'application_link_sent', applicationChannel:channel, line:line(
+      'I’ll request your personal application link by ' + (channel === 'sms' ? 'text' : 'email') + '.',
+      'Voy a solicitar el enlace de su solicitud por ' + (channel === 'sms' ? 'mensaje' : 'correo') + '.')};
+    if (refused) return {stage:'application_link_sent', line:line(
+      'Understood. You can open dpahelpcenter.com/application whenever you’re ready.',
+      'Entiendo. Puede abrir dpahelpcenter.com/application cuando esté listo.')};
+    return {stage:'application_channel', line:line(
+      'Which one works for you: a text message or an email?',
+      '¿Qué prefiere: un mensaje de texto o un correo electrónico?')};
   }
-  if (stage === 'application_channel') return null;
   if (!ready) return {stage:'application_link_info', line:line(
     'Congratulations. If your dashboard shows 100%, your next step is to start your application at dpahelpcenter.com/application.',
     'Felicidades. Si su panel muestra 100%, puede iniciar su solicitud en dpahelpcenter.com/application.')};
