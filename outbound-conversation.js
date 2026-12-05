@@ -1,7 +1,8 @@
 'use strict';
 
-const {assistanceLine,callerPlace,signedIn}=require('./program-policy');
+const {assistanceLine,callerPlace,signedIn,directAnswer,isQuestion}=require('./program-policy');
 const {contradictsPurchaseState}=require('./outbound-dispatch-gate');
+const {applicationTurn}=require('./readiness-routing');
 
 const GUIDANCE='Treat the selected script as a goal and a source of approved wording. On every turn, address what the caller just said before offering one relevant next step. Acknowledge new information briefly. Use the saved PREPHUB status after identity confirmation. Do not ask them to check email if they have signed in or are busy. Ask one question at a time and never repeat a question verbatim. If they did not understand, rephrase once in plain language and then move on. Use the purchase state the caller confirmed. A location correction or an unrelated no never means decline. Use the verified send and callback tools before claiming those actions succeeded.';
 const isReengagement=payload=>payload?.script_sources?.[0]?.script_number===63||
@@ -9,6 +10,18 @@ const isReengagement=payload=>payload?.script_sources?.[0]?.script_number===63||
 const introWasSpoken=history=>history.some(t=>['daisy','assistant'].includes(t.role)&&/(?:this is|i['’]?m|soy) Daisy\b/i.test(t.text));
 const identityYes=(words,name)=>/^(?:yes|yeah|yep|speaking|this is (?:he|she|they)|sí)\b/i.test(words.trim())||
   !!name&&words.toLowerCase().includes(name.toLowerCase().split(/\s+/)[0])&&/\b(?:this is|speaking|soy)\b/i.test(words);
+const identityQuestion=/\b(?:am i speaking (?:with|to)|is .{1,45} (?:available|speaking|there)|did i reach|hablo con)\b/i;
+function confirmedIdentity(history,words,name){
+  const prior=history.filter(t=>['daisy','assistant','client','user'].includes(t.role));
+  const reply=String(words||'').trim();
+  for(let i=0;i<prior.length;i++){
+    if(!['daisy','assistant'].includes(prior[i].role)||!identityQuestion.test(prior[i].text))continue;
+    const next=prior[i+1];
+    if(!next) return identityYes(reply,name);
+    if(['client','user'].includes(next.role)&&identityYes(next.text,name))return true;
+  }
+  return false;
+}
 const said=(history,regex)=>history.some(t=>['daisy','assistant'].includes(t.role)&&regex.test(t.text));
 const statePrompt=/which state are you (?:looking|planning) to buy in/i;
 const supportedPrompt=/would florida or georgia still be possible/i;
@@ -60,7 +73,7 @@ function accessTurn(text,history,payload,stage){
   return null;
 }
 
-function outboundTurn({words,history,payload,stage,identified,language='en'}){
+function outboundTurn({words,history,payload,stage,identified,language='en',now}){
   const text=String(words||'').replace(/’/g,"'");
   const reengagement=isReengagement(payload),introduced=introWasSpoken(history);
   const spanish=language==='es';
@@ -70,7 +83,8 @@ function outboundTurn({words,history,payload,stage,identified,language='en'}){
   const withIntro=line=>(introduced?'':intro)+line;
   const snapshot=payload.prephub_snapshot;
   const nextSection=sectionNames[snapshot?.next_section];
-  if(/\b(?:at work|on the clock|make it quick|i'm busy|call me later|short on time|in a meeting|working right now|estoy trabajando|tengo prisa)\b/i.test(text)){
+  if(stage!=='callback_time'&&/\b(?:at work|on the clock|make it quick|i'm busy|call me later|short on time|in a meeting|working right now|estoy trabajando|tengo prisa)\b/i.test(text)){
+    if(/\bcall me (?:back )?(?:tomorrow|today|on|at)\b/i.test(text))return null;
     const asked=said(history,/what time works for a quick callback|a qu[eé] hora le puedo devolver/i);
     return {stage:'callback_time',line:withIntro(spanish
       ? asked?'Entiendo. Podemos hablar en otro momento.':'Le llamo para dar seguimiento. ¿A qué hora le puedo devolver la llamada?'
@@ -100,6 +114,14 @@ function outboundTurn({words,history,payload,stage,identified,language='en'}){
     'We serve Florida and Georgia. You can still use PREPHUB to work through your checklist.':
     'Thanks for clarifying. Which state are you looking to buy in?'};
 
+  const wrongPerson=/\b(?:wrong (?:number|person)|you have the wrong|(?:i'm|i am) (?:his|her|their) (?:spouse|wife|husband|sister|brother)|soy (?:su|la|el) (?:esposa|esposo|hermana|hermano))\b/i;
+  if(wrongPerson.test(text))return {stage:'wrong_recipient',wrongRecipient:true,wrongNumber:/\bwrong number\b/i.test(text),line:spanish?'Entiendo. Gracias por avisar.':'Understood. Thanks for letting me know.',close:true};
+  const direct=directAnswer(text,{language,state:payload.state,websiteRequest:true});
+  const asksSpanish=spanish&&/\bhabl(?:a|as) espa[nñ]ol\b/i.test(text);
+  if(asksSpanish)return {stage,line:withIntro('Sí, podemos hablar en español. ¿En qué le puedo ayudar?')};
+  if(direct&&isQuestion(text))return {stage,line:direct};
+  const app=applicationTurn({text,stage,identified:confirmedIdentity(history,text,payload.first_name),snapshot,name:payload.first_name,language,now});
+  if(app)return {...app,line:withIntro(app.line)};
   if(identified||identity){
     const access=accessTurn(text,history,payload,stage);
     if(access)return access;
@@ -135,4 +157,4 @@ function outboundTurn({words,history,payload,stage,identified,language='en'}){
   return null;
 }
 
-module.exports={GUIDANCE,isReengagement,identityYes,introWasSpoken,outboundTurn,unrepeatedLine};
+module.exports={GUIDANCE,isReengagement,identityYes,confirmedIdentity,introWasSpoken,outboundTurn,unrepeatedLine};
