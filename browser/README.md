@@ -1,0 +1,31 @@
+# Browser service
+
+Render private Docker service in Virginia. Use `browser/render.yaml` for a standalone Blueprint with automatic sync disabled, or create a Private Service named `browser` with the `browser` root directory, Docker runtime, and the settings in that file. The image and npm package use the same pinned Playwright version.
+
+Start with the paid 512 MB instance after Doug approves the charge. Run one browser session or job at a time and check memory and sandbox startup on Render before expanding usage. Use the service's internal address with the matching per-agent key. Supply the existing OpenAI key as a Render secret and distribute each browser key only to its matching Render agent. Helix, Cody, and Millie run from the DPAHelpCenter repository. Their callers need the internal address and agent credential.
+
+## API
+
+Send `X-Browser-Agent: helix` (or `cody` or `millie`), `Authorization: Bearer <that agent's key>`, and `Content-Type: application/json` on POST requests.
+
+| Endpoint | Body | Result |
+| --- | --- | --- |
+| `POST /v1/sessions` | `{}` | `sessionId`, which expires after 45 seconds idle |
+| `POST /v1/actions` | `{"sessionId":"…","action":"open","target":"https://dpahelpcenter.com/"}` | The final URL and page title |
+| `POST /v1/actions` | Session ID, action `click`, and a CSS selector as `target` | Opens a reviewed public link |
+| `POST /v1/actions` | Session ID, action `type`, a CSS selector as `target`, and `text` | Fills a search field or local draft field |
+| `POST /v1/actions` | Session ID and action `read`, `screenshot`, or `close` | Visible text and headline, a base64 JPEG, or session closure |
+| `POST /v1/jobs` | `{"goal":"Open https://dpahelpcenter.com/ and report its headline."}` | OpenAI-driven job with a ten-step limit and a completion, owner review, or limit status |
+| `GET /health` | Empty | Readiness after Chromium startup |
+
+Retry a 429 with backoff. Close direct sessions when finished. Jobs close their session automatically.
+
+## Site access and owner review
+
+`BROWSER_PUBLIC_PAGES` contains the comma-separated HTTPS URLs Doug has authorized for read-only browsing. The default covers the two homepage addresses for DPA Help Center. Include targets for any permitted redirects. Chromium renders isolated snapshots with website JavaScript disabled. Click follows reviewed links and type edits a field in the snapshot. Forms, sign-in, purchases, messaging, publishing, and deleting are disabled.
+
+The model returns an English `owner_review` result to the requesting agent for work that needs Doug. This service does not send approval texts or execute restricted actions after a reply. A caller can take the proposed action to the existing owner workflow for independent review.
+
+## Render proof
+
+On startup with `BROWSER_PROOF_ON_START=true`, Chromium opens DPA Help Center. Look for a `browser_proof_passed` entry containing the final URL and visible H1 in Render Logs. Check `browser_ready` separately. Confirm the job route from an authorized agent after its key and OpenAI configuration are in place.
