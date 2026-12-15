@@ -93,13 +93,19 @@ function prepareAudioFor(label) {
     .then(([clips,audio])=>({...clips,opening:{line:opening,audio}}));
 }
 
-async function eligibleToText(id,to,brief) {
+async function checkTextEligibility(id,to,brief) {
   const response=await fetch(functions+'manager-daisy',{
     method:'POST',headers:{'Content-Type':'application/json','x-helux-key':key},
     body:JSON.stringify({action:'personal_vault_text_allowed',action_id:id,phone:to,brief}),
     signal:AbortSignal.timeout(3500),
   });
-  return response.ok&&(await response.json()).allowed===true;
+  if(!response.ok)throw Error('SMS eligibility gateway returned '+response.status);
+  const data=await response.json();
+  if(typeof data.allowed!=='boolean')throw Error('SMS eligibility gateway returned no decision');
+  return data.allowed;
+}
+async function eligibleToText(id,to,brief) {
+  return checkTextEligibility(id,to,brief).catch(()=>false);
 }
 
 async function verifiedSender() {
@@ -108,10 +114,11 @@ async function verifiedSender() {
 }
 
 let practiceSenderStatus='unchecked';
+let eligibilityGatewayStatus='unchecked';
 
 app.use(express.json({limit:'64kb'}),express.urlencoded({extended:false,limit:'32kb'}));
 app.get('/build',(_req,res)=>res.json({section:'Daisy Text Calls',trigger:'TEXT',skill:skill.split('\n')[0],revision:process.env.RENDER_GIT_COMMIT||null,
-  isolated_calls_table:'daisy_text_calls',silence_prompt_ms:SILENCE_MS,receipt_wait_ms:RECEIPT_WAIT_MS,greeting_after_answer_ms:greetingAfterAnswerMs,live_calls_enabled:enabled,synthetic_practice_enabled:syntheticPractice,owner_smoke_only:ownerSmokeOnly,sms_sender_status:practiceSenderStatus,end_of_speech_ms:speechSilenceMs}));
+  isolated_calls_table:'daisy_text_calls',silence_prompt_ms:SILENCE_MS,receipt_wait_ms:RECEIPT_WAIT_MS,greeting_after_answer_ms:greetingAfterAnswerMs,live_calls_enabled:enabled,synthetic_practice_enabled:syntheticPractice,owner_smoke_only:ownerSmokeOnly,sms_sender_status:practiceSenderStatus,eligibility_gateway_status:eligibilityGatewayStatus,end_of_speech_ms:speechSilenceMs}));
 app.get('/health',async(_req,res)=>{
   if(!base||!key||!apiKey||!auth||!account||!sender)return res.sendStatus(503);
   try{await storage();res.sendStatus(200);}catch{res.sendStatus(503);}
@@ -412,6 +419,10 @@ server.on('upgrade',(req,socket,head)=>{
 if(require.main===module)server.listen(Number(process.env.PORT)||10000,'0.0.0.0',()=>{
   if(syntheticPractice&&process.env.RENDER_GIT_COMMIT){
     void initializePractice().catch(error=>console.error('TEXT practice failed',error.message));
+    void checkTextEligibility('00000000-0000-4000-8000-000000000000','+12025550123',{item:'prephub-sign-in'}).then(
+      allowed=>{eligibilityGatewayStatus=allowed?'unexpected-allow':'verified-rejected-inactive-call';},
+      ()=>{eligibilityGatewayStatus='gateway-unavailable';},
+    );
     void verifiedSender().then(
       verified=>{practiceSenderStatus=verified?'verified':'not-on-account-or-not-sms-capable';},
       error=>{practiceSenderStatus='lookup-failed';console.error('TEXT sender lookup failed',error.code||error.name);},
