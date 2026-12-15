@@ -67,7 +67,7 @@ const fixed = {
   acknowledged:"I'll pass that along to Doug. " + closing,
   tell:"What would you like me to tell Doug?",
 };
-const answerYes = text => /^(?:yes(?: .*)?|correct|that s (?:right|correct)|that is (?:right|correct)|i agree(?: with (?:that|it))?|absolutely|it is)$/.test(text) &&
+const answerYes = text => /^(?:yes(?: .*)?|(?:yeah|yep|yup)(?: that(?: s| is) (?:right|correct|my email(?: address)?)| it is)?|that(?: s| is) my email(?: address)?|correct|that s (?:right|correct)|that is (?:right|correct)|i agree(?: with (?:that|it))?|absolutely|it is)$/.test(text) &&
   !/\b(?:but|wrong|different|no|not|neither)\b/.test(text);
 const saysHello = text => /^(?:hello|hi|hey|are you there|can you hear me)(?: hello)*$/.test(text);
 const endsNow = text => /^(?:bye|goodbye|i have to go|stop|stop calling|wrong number|that s it|that s all|nothing else|no that s it)$/.test(text);
@@ -257,7 +257,7 @@ sockets.on('connection',socket=>{
     })();
   }
   function unclear(source){
-    if(unsure){tell(['here'],source);return;}
+    if(unsure){if(voicedTurn!==source?.turn)tell(['here'],source);return;}
     unsure=true;tell([previousQuestion],source);
   }
   async function heard(transcriptText){
