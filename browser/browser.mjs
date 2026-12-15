@@ -1,7 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { get } from "node:https";
 import { BlockList, isIP } from "node:net";
-import { chromium } from "playwright";
 
 const blocked = new BlockList();
 for (const [network, prefix] of [
@@ -104,7 +103,7 @@ async function loadDocument(value) {
 
 let launch;
 export async function startBrowser() {
-  launch ??= chromium.launch({
+  launch ??= import("playwright").then(({ chromium }) => chromium.launch({
     chromiumSandbox: true,
     env: {
       PATH: process.env.PATH,
@@ -114,7 +113,7 @@ export async function startBrowser() {
     },
     // Chromium renders brokered responses only. Direct browser connections fail.
     proxy: { server: "http://127.0.0.1:1", bypass: "<-loopback>" },
-  }).then(browser => {
+  })).then(browser => {
     browser.on("disconnected", () => { launch = undefined; });
     return browser;
   }).catch(error => {
