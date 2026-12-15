@@ -29,3 +29,39 @@ test("routes supported browser actions without an arbitrary execution operation"
     await assert.rejects(operate(page, { action }), /Unknown browser action/);
   }
 });
+
+test("stages only the reviewed DPA intake and rejects alternate actions and consent", async () => {
+  const { stageIntake } = await import("./browser.mjs");
+  const url = "https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/prephub-intake";
+  const fields = { submit_type: "qualification_final", lead_id: "DPA-example", email: "owner@example.test" };
+  const headers = {
+    apikey: "sb_publishable_test", authorization: "Bearer sb_publishable_test", "content-type": "application/json",
+  };
+  const stage = (patch = {}, method = "POST", destination = url, source = proofUrl) =>
+    stageIntake(source, destination, method, JSON.stringify({ ...fields, ...patch }), headers);
+  assert.equal(stage().leadId, "DPA-example");
+  assert.equal(stage({ action: "send_login" }), undefined);
+  assert.equal(stage({ sms_consent: { opted_in: true } }), undefined);
+  assert.equal(stage({ voice_consent: { requested: true } }), undefined);
+  assert.equal(stage({}, "PUT"), undefined);
+  assert.equal(stage({}, "POST", url + "?alternate=1"), undefined);
+  assert.equal(stage({}, "POST", url, "https://unreviewed.example/"), undefined);
+});
+
+test("the model loop pauses for a reply and never calls submit", async () => {
+  const { createControlledAgent } = await import("./agent.mjs");
+  let turns = 0;
+  const page = {
+    interact: async () => ({ approval: "Submit DPA Help Center eligibility form." }),
+    submit: async () => assert.fail("The model cannot approve its own action."),
+  };
+  const decide = async (_goal, _history, _observation, _signal, replies) => {
+    if (turns++ === 0) return { action: "ask_owner", target: "", text: "Which city?" };
+    assert.deepEqual(replies, ["Miami"]);
+    return { action: "interact", target: "1", text: "Miami" };
+  };
+  const advance = createControlledAgent(page, "Fill the form", { proof: true, decide });
+  assert.deepEqual(await advance({}), { status: "question", result: "Which city?" });
+  assert.equal((await advance({ answer: "Miami" })).status, "approval");
+  await assert.rejects(advance({ answer: "YES" }), /no longer waiting/);
+});
