@@ -81,19 +81,25 @@ function prepareAudioFor(label) {
     .then(Object.fromEntries);
 }
 
-async function eligibleToText(id, to) {
-  const {rows} = await pool.query('select public.daisy_text_sms_allowed($1,$2) as allowed',[id,to]);
-  return rows[0]?.allowed === true;
+async function eligibleToText(id,to,brief) {
+  const response=await fetch(functions+'manager-daisy',{
+    method:'POST',headers:{'Content-Type':'application/json','x-helux-key':key},
+    body:JSON.stringify({action:'personal_vault_text_allowed',action_id:id,phone:to,brief}),
+    signal:AbortSignal.timeout(3500),
+  });
+  return response.ok&&(await response.json()).allowed===true;
 }
 
 async function verifiedSender() {
-  const numbers = await phone.incomingPhoneNumbers.list({phoneNumber:smsSender,limit:1});
-  return numbers.some(number => number.phoneNumber === smsSender && number.capabilities?.sms === true);
+  const numbers=await phone.incomingPhoneNumbers.list({phoneNumber:smsSender,limit:1});
+  return numbers.some(number=>number.phoneNumber===smsSender&&number.capabilities?.sms===true);
 }
+
+let practiceSenderStatus='unchecked';
 
 app.use(express.json({limit:'64kb'}),express.urlencoded({extended:false,limit:'32kb'}));
 app.get('/build',(_req,res)=>res.json({section:'Daisy Text Calls',trigger:'TEXT',skill:skill.split('\n')[0],revision:process.env.RENDER_GIT_COMMIT||null,
-  isolated_calls_table:'daisy_text_calls',silence_prompt_ms:SILENCE_MS,live_calls_enabled:enabled,synthetic_practice_enabled:syntheticPractice,owner_smoke_only:ownerSmokeOnly,end_of_speech_ms:speechSilenceMs}));
+  isolated_calls_table:'daisy_text_calls',silence_prompt_ms:SILENCE_MS,live_calls_enabled:enabled,synthetic_practice_enabled:syntheticPractice,owner_smoke_only:ownerSmokeOnly,sms_sender_status:practiceSenderStatus,end_of_speech_ms:speechSilenceMs}));
 app.get('/health',async(_req,res)=>{
   if(!base||!key||!apiKey||!auth||!account||!sender)return res.sendStatus(503);
   try{await storage();res.sendStatus(200);}catch{res.sendStatus(503);}
@@ -134,9 +140,9 @@ app.post('/calls',async(req,res)=>{
     if(ownerSmokeOnly && to!==testPhone)return res.status(403).json({error:'This deployment is limited to the approved owner test number'});
     const practices=await initializePractice();
     if(practices.length!==20||practices.some(check=>!check.pass))return res.status(503).json({error:'TEXT practice gate has not passed'});
-    if(!await eligibleToText(id,to))return res.status(403).json({error:'Number does not meet the existing SMS eligibility requirements'});
+    if(!await eligibleToText(id,to,brief))return res.status(403).json({error:'Number does not meet the existing SMS eligibility requirements'});
     if(!await verifiedSender())return res.status(503).json({error:'The approved DPA SMS sender could not be verified'});
-    const payload={to,item:brief.item||null,message,owner_smoke:ownerSmokeOnly};
+    const payload={to,brief,message,owner_smoke:ownerSmokeOnly};
     const inserted=await pool.query('insert into daisy_text_calls(id,token,payload) values($1,$2,$3) on conflict do nothing returning *',[id,randomUUID(),payload]);
     if(!inserted.rowCount){
       const previous=await read(id);
@@ -280,14 +286,14 @@ sockets.on('connection',socket=>{
     goodbye.complete('completed');
   }
   async function sendText(){
-    if(!await eligibleToText(row.id,row.payload.to))throw Error('SMS is no longer allowed');
+    if(!await eligibleToText(row.id,row.payload.to,row.payload.brief))throw Error('SMS is no longer allowed');
     const claim=await pool.query(
       "update daisy_text_calls set result=result||$2 where id=$1 and not (result ? 'personal_vault_text') and state='in-progress' returning id",
       [row.id,{personal_vault_text:{status:'submitting',received:false}}]);
     if(!claim.rowCount)throw Error('This SMS already has a send attempt or the call ended');
     textResult={status:'submitting',received:false};
     const message=await phone.messages.create({from:smsSender,to:row.payload.to,body:row.payload.message.body});
-    textResult={sid:message.sid,item:row.payload.item,sender:smsSender,status:message.status,received:false};
+    textResult={sid:message.sid,item:row.payload.brief.item||null,sender:smsSender,status:message.status,received:false};
     write({personal_vault_text:textResult});
     if(!message.sid||['failed','undelivered','canceled'].includes(message.status))throw Error('SMS provider declined the send');
   }
@@ -376,6 +382,12 @@ server.on('upgrade',(req,socket,head)=>{
   sockets.handleUpgrade(req,socket,head,ws=>sockets.emit('connection',ws,req));
 });
 if(require.main===module)server.listen(Number(process.env.PORT)||10000,'0.0.0.0',()=>{
-  if(syntheticPractice&&process.env.RENDER_GIT_COMMIT)void initializePractice().catch(error=>console.error('TEXT practice failed',error.message));
+  if(syntheticPractice&&process.env.RENDER_GIT_COMMIT){
+    void initializePractice().catch(error=>console.error('TEXT practice failed',error.message));
+    void verifiedSender().then(
+      verified=>{practiceSenderStatus=verified?'verified':'not-on-account-or-not-sms-capable';},
+      error=>{practiceSenderStatus='lookup-failed';console.error('TEXT sender lookup failed',error.code||error.name);},
+    );
+  }
 });
 module.exports={createConversation};
