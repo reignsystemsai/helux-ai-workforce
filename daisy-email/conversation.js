@@ -4,7 +4,7 @@ const SILENCE_MS=6000;
 const RECEIPT_SILENCE_MS=20000;
 const ENDS_WITH_ADDRESS=/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i;
 function createConversation({address,lines,interpret,say,send,receipt,note,finish,confirmMessage=async()=>null,prepareReadback,readbackPlayed,listen=()=>true}){
-  let stage='confirm', question='question', clarified=false, corrected, readback;
+  let stage='confirm', question='question', clarified=false, corrected, readback, awaitingPresence=false, presenceStage;
   const briefQuestion=()=>stage==='readback'?readback:stage==='confirm'?'confirmSimple':stage==='receipt'?'receipt':question;
   function close(clip,source){
     stage='closing';question='closing';clarified=false;
@@ -15,6 +15,12 @@ function createConversation({address,lines,interpret,say,send,receipt,note,finis
     note('Could not confirm '+({confirm:'the email address',readback:'the email address',address:'the email address',receipt:'whether the email arrived',closing:'whether anything else was needed',message:'the message'}[stage]||'the response')+'.');
     if(stage==='closing'||stage==='message'){stage='done';finish('Unable to clarify the caller’s closing response',source);return;}
     close('closing',source);
+  }
+  function askPresence(){
+    if(stage==='done'||stage==='sending'||presenceStage===stage)return;
+    awaitingPresence=true;
+    presenceStage=stage;
+    say(['silence']);
   }
   async function heard(value,source){
     const text=String(value||'').trim();
@@ -30,7 +36,12 @@ function createConversation({address,lines,interpret,say,send,receipt,note,finis
     if(!listen()||stage!==previous)return {ignored:true};
     if(decision.noise)return {ignored:true};
     if(decision.terminate){stage='done';finish('Caller ended the conversation',source);return decision;}
-    if(decision.checking_connection){say([briefQuestion()],source);return decision;}
+    const wasPresence=awaitingPresence;
+    awaitingPresence=false;
+    if(decision.checking_connection||(wasPresence&&!decision.address&&!(stage==='receipt'&&decision.explicit_receipt))){
+      say([briefQuestion()],source);
+      return decision;
+    }
     const supplied=String(decision.address||'').toLowerCase().trim();
     if((stage==='confirm'||stage==='readback'||stage==='address')&&ENDS_WITH_ADDRESS.test(supplied)){
       clarified=false;
@@ -82,7 +93,7 @@ function createConversation({address,lines,interpret,say,send,receipt,note,finis
     }
     unclear(source);return decision;
   }
-  return {heard,stage:()=>stage};
+  return {heard,askPresence,stage:()=>stage};
 }
 
 function silenceCheck({speak,setTimer=setTimeout,clearTimer=clearTimeout}){

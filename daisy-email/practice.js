@@ -23,7 +23,7 @@ const cases=[
   ['Noise fragment Homeworking',['Yes','Homeworking','Got it','No'],normal,true,1],
   ['Hello during address check',['Hello?','Yes','Got it','No'],['confirmSimple',...normal],true,1],
   ['Hello while waiting for receipt',['Yes','Hello?','It came','No'],['working','sent','receipt','got','goodbye','hangup'],true,1],
-  ['Initial silence for six seconds',[null,'Yes','Got it','No'],['silence',...normal],true,1],
+  ['Initial silence for six seconds',[null,'Yes','Yes','Got it','No'],['silence','confirmSimple',...normal],true,1],
   ['Twenty seconds of silence after send',['Yes',null,'I got it','No'],['working','sent','silence','got','goodbye','hangup'],true,1],
   ['Unclear address twice',['I’m not sure','I still cannot tell','No'],['confirmSimple','closing','goodbye','hangup'],false,0,true],
   ['Unclear receipt twice',['Yes','I’m not sure','I still cannot tell','No'],['working','sent','receipt','closing','goodbye','hangup'],false,1,true],
@@ -37,7 +37,7 @@ async function runPractice(interpret){
       sendMark:value=>{mark=value;},onPlayed:()=>actions.push('hangup'),
       setTimer:(fn,ms)=>{timer=fn;waited=ms;return 1;},clearTimer:()=>{},now:()=>1,
     });
-    const silence=silenceCheck({speak:()=>actions.push('silence'),setTimer:(fn,ms)=>{timer=fn;waited=ms;return 2;},clearTimer:()=>{}});
+    const silence=silenceCheck({speak:()=>call.askPresence(),setTimer:(fn,ms)=>{timer=fn;waited=ms;return 2;},clearTimer:()=>{}});
     const call=createConversation({address,lines:prompt,interpret,
       prepareReadback:async()=> 'readback',readbackPlayed:()=>readbackAt,
       say:clips=>{actions.push(...clips);if(clips.includes('readback'))readbackAt=Date.now();},

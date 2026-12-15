@@ -210,7 +210,7 @@ sockets.on('connection',socket=>{
   const speechTurns=new Map();
   const transcript=[], replyTiming=[], notes=[], buffered=[];
   let emailResult=null, resultWrites=Promise.resolve();
-  const silence=silenceCheck({speak:()=>{if(!callerSpeaking&&!processing&&!activeMark)tell(['silence']);}});
+  const silence=silenceCheck({speak:()=>{if(!callerSpeaking&&!processing&&!activeMark)conversation.askPresence();}});
   function armSilence(){if(firstAudio&&!closed&&!finishing&&!callerSpeaking&&!activeMark&&!processing)silence.arm(conversation.stage()==='receipt'?RECEIPT_SILENCE_MS:SILENCE_MS);}
   const write=patch=>{
     if(!row)return;

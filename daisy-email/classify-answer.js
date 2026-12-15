@@ -30,14 +30,15 @@ async function classifyAnswer({stage,text,apiKey,fetcher=fetch}){
         'First decide whether the transcript contains a meaningful turn. Set noise=true for a stray one-word name, noun, topic, or activity that neither answers this question nor asks a question. For example, in an address confirmation, an isolated first name such as “Martin” is noise, not an attempt to answer. In a receipt check, a stray word such as “Skydiving” is noise. Silence, fragments, and artifacts are not reasons to re-ask. An intelligible conversational response such as “Yep”, “wrong”, or “Hello?” is not noise.',
         'Distinguish negative facts from uncertainty: “I cannot tell if it arrived”, “I am still unsure”, and “I cannot determine that” are UNCLEAR, even though the words contain a negation. NO requires an assertion the address is wrong, the message has not arrived, or there is nothing else to share, according to the pending question. Never promote lack of knowledge to a negative fact.',
         'Connection checks such as Hello? set checking_connection. Set terminate only for clear intent to end or stop the call.',
+        'Set explicit_receipt only when the words themselves say whether the email arrived or was received, such as “I got it”, “it came” or “I don’t see it yet”. A bare yes or no is not explicit receipt.',
         'For a substantive message, set short_message to a faithful phrase of at most eight words that preserves the concrete details, otherwise use an empty string. Never include contact details.',
         'Set message_for_doug only for substantive information to relay in closing or message stage. A contact information placeholder means the app has redacted private contact details and will evaluate those locally. Never infer the details.',
       ].join(' '),
       input:JSON.stringify({question_type:stage,latest_reply:reply}),
       text:{format:{type:'json_schema',name:'email_call_answer',strict:true,schema:{type:'object',additionalProperties:false,properties:{
         noise:{type:'boolean'},answer:{type:'string',enum:LABELS},checking_connection:{type:'boolean'},
-        terminate:{type:'boolean'},message_for_doug:{type:'boolean'},short_message:{type:'string'},
-      },required:['noise','answer','checking_connection','terminate','message_for_doug','short_message']}}},
+        terminate:{type:'boolean'},explicit_receipt:{type:'boolean'},message_for_doug:{type:'boolean'},short_message:{type:'string'},
+      },required:['noise','answer','checking_connection','terminate','explicit_receipt','message_for_doug','short_message']}}},
     }),
   });
   if(!response.ok)throw Error('Answer model returned HTTP '+response.status);
