@@ -438,7 +438,7 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
    }
    const audioGate=programPolicy.createAudioGate(playAudio);
    const programContext={questions:0,state:null,language:'en'};let lastPolicyRetryTurn=-1;const {get,update,append,report,reconcile,ready,twilioClient}=rehearsal||liveServices;let dougMediaRedirecting=false,dougHandoffAttempted=false,lastExactLineAtTurn=null,identityReminderKey=null,accessReminderKey=null,c=null,ai=null,streamSid=null,closed=false,active=false,finishing=false,finishTimer=null,callLimitTimer=null,pendingResponse=null,closingResponse=false,authenticated=false,noticeCandidate=false,noticeInterrupted=false,noticeDelivered=false,continuationConfirmed=false;const buffered=[],toolsSeen=new Set(),clientTurnsSeen=new Set();let mutations=Promise.resolve(),recordingStartPromise=null,recordingDeclined=false,awaitingAudioAt=null,guidedStage='identity',guidedInstructions='',guidedScriptLine=null,questionAskedSinceClient=false,livePreparationAreas=null,clientTurn=0,activeResponseTurn=0,clientSpeaking=false,responseTranscript='',ackRecoveryTurn=-1,emailWaitTimer=null,emailWaitMarker=null,emailWaitNudged=false,welcomeEmailPromise=null,pendingCallback=null,relativeCallback=null,callbackSaving=false,identityFragmentTimer=null,automaticWelcome=false,automaticWelcomeMarker=null,presenceTimer=null,presenceMarker=null,presencePending=false,presenceQuestion=null,responseNumber=0;let waitForFinishGoodbye=false,speechBlock=null,replyHoldTimer=null,pageReadPromise=null,pageReadSequence=0,taxWatchTimer=null;const responseLatencies=[];let liveConversation=null,silenceWatch=null,callbackSavePromise=null;let pendingLiveDecision=null;let activeLiveDecision=false;let activeLiveDecisionTurn=null;const decisionCounts={live:0,secondary:0,fallback:0};let testPaused=false,openingWaitTimer=null,openingWaitMarker=null,openingPlayed=false,openingClientStarted=false;const pausedTools=[];
-   let personalSpeechStart=0,personalDuration=0,personalOpeningMark=null,personalOpeningSent=0,personalBarge=false,personalClosingAsked=false,personalMoreAsked=false,personalWaitQuestion=false,personalState=null,personalProviderId=null,personalReceipt=false,personalFirstAudioAt=null,personalGoodbyeSafety=null,personalResponseId=null,personalPlayback=null,personalMediaMs=0;const personalTranscriptionWait=new Set();
+   let personalSpeechStart=0,personalDuration=0,personalOpeningMark=null,personalOpeningSent=0,personalBarge=false,personalClosingAsked=false,personalMoreAsked=false,personalWaitQuestion=false,personalState=null,personalConfirmReminder=false,personalProviderId=null,personalReceipt=false,personalFirstAudioAt=null,personalGoodbyeSafety=null,personalResponseId=null,personalPlayback=null,personalMediaMs=0;const personalTranscriptionWait=new Set();
   const send=e=>{if(ai?.readyState===WebSocket.OPEN)ai.send(JSON.stringify(e));},toTwilio=e=>{if(dougMediaRedirecting&&e.event==="media")return;if(socket.readyState===WebSocket.OPEN){socket.send(JSON.stringify(e));if(waitForFinishGoodbye){if(e.event==='clear')finishGoodbye.invalidate();else if(e.event==='media')finishGoodbye.audio();}if(!rehearsal&&c&&['media','clear'].includes(e.event))monitor.publish(c.action_id,e.event==='media'?{event:'media',track:'daisy',media:{payload:e.media.payload}}:{event:'clear',track:'daisy'});}};
   const connectionDiagnostics={};
   function connectionEvent(source,detail={}){if(!c)return;connectionDiagnostics[source]={at:new Date().toISOString(),stage:guidedStage,normal_end:finishing||closed,...detail};const snapshot=JSON.parse(JSON.stringify(connectionDiagnostics));mutations=mutations.then(()=>update(c.action_id,{result:{connection_diagnostics:snapshot}})).catch(e=>console.error('Connection diagnostic persistence unavailable',e.message));}
@@ -544,7 +544,14 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
    if(closed||finishing)return;
    if(initialGreetingPending){sendInitialGreeting();return;}
    const words=personalAudio.words(transcript);
-   if(personalAudio.filler(transcript)||/^(?:hello|hi|hey|hola|bueno|alo)$/.test(words))return;
+   if(personalAudio.filler(transcript))return;
+   if(/^(?:hello|hi|hey|hola|bueno|alo)$/.test(words)){
+    if((personalState==='confirm'||personalState==='read-back')&&!personalConfirmReminder){
+     personalConfirmReminder=true;
+     speakPersonal("I'm here. Is "+c.payload.personal_vault_email.address+" the correct email address?");
+    }
+    return;
+   }
    const exit=clientExitTurn(transcript);
    const wrong=/^(?:wrong number|you have the wrong number|numero equivocado)$/.test(words);
    if(exit||wrong||/^(?:adios|chao)$/.test(words)){
@@ -555,7 +562,7 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
    if(personalState){
     const vault=c.payload.personal_vault_email;
     if(personalState==='confirm'||personalState==='read-back'){
-     if(/^(?:yes|yes that s (?:right|correct|it)|correct|that s (?:right|correct)|it is|yes it is)$/.test(words)){sendPersonalEmail();return;}
+     if(personalAudio.confirmsAddress(transcript)){sendPersonalEmail();return;}
      const email=personalAudio.emailFromSpeech(transcript);
      if(email||personalAudio.closingAnswer(transcript)||/wrong|incorrect|different/.test(words)){
       if(!email){personalState='address';speakPersonal('What email address should I read back?');return;}
