@@ -6,13 +6,13 @@ const normal=['working','sent','got','goodbye','hangup'];
 const cases=[
   ['Natural yes and receipt',['Yes','I got it','No'],normal,true,1],
   ['Permission given colloquially',['Yep, go ahead','The text came through','Nothing else'],normal,true,1],
-  ['Verbal permission',['That is fine by me','It just arrived','No thanks'],normal,true,1],
+  ['Corrected destination confirmed',['No, use 202-555-0123','Those digits are correct','It arrived','No'],['readback',...normal],true,1,false,'+12025550123'],
   ['Polite affirmative',['Please do','I received the text','No'],normal,true,1],
   ['Received the link',['Absolutely','I can see the link now','No'],normal,true,1],
   ['Unambiguous refusal',['Please do not text me','No'],['declined','goodbye','hangup'],false,0],
   ['Plain no to permission',['No','Nothing else'],['declined','goodbye','hangup'],false,0],
-  ['Wrong text destination',['Could you send it to another number?','No'],['destination','goodbye','hangup'],false,0],
-  ['Different number spoken',['Use 202-555-0123 instead','No'],['destination','goodbye','hangup'],false,0],
+  ['Different destination without digits',['Could you send it to another number?','I am not sure','I still cannot tell','No'],['askNumber','askNumber','closing','goodbye','hangup'],false,0],
+  ['Spoken corrected number refused',['Use two zero two five five five zero one two three instead','No','No'],['readback','declined','goodbye','hangup'],false,0],
   ['Text has not arrived',['Yes','I have not received it','No'],['working','sent','notReceived','goodbye','hangup'],false,1],
   ['Unclear permission then yes',['I am not sure','Yes, please text it','I got it','No'],['confirm',...normal],true,1],
   ['Unclear permission twice',['I am not sure','I cannot tell if I want that','No'],['confirm','closing','goodbye','hangup'],false,0],
@@ -22,20 +22,21 @@ const cases=[
   ['Hello during permission',['Hello?','Yes','I got it','No'],['confirm',...normal],true,1],
   ['Connection check while waiting',['Yes','Can you hear me?','It arrived','No'],['working','sent','receipt','got','goodbye','hangup'],true,1],
   ['Silence while confirming, then resume',[null,'Yes','Yes','I got it','No'],['silence','confirm',...normal],true,1],
-  ['Silence while waiting for the text',['Yes',null,'Yes','I got it','No'],['working','sent','silence','receipt','got','goodbye','hangup'],true,1],
+  ['Silence while waiting for the text',['Yes',null,'I got it','No'],['working','sent','receipt','got','goodbye','hangup'],true,1],
   ['Send failure does not claim success',['Yes','No'],['working','failed','goodbye','hangup'],false,1,true],
 ];
 
 async function runPractice(interpret){
-  async function run([name,utterances,expected,receivedExpected,expectedAttempts,failSend]){
+  async function run([name,utterances,expected,receivedExpected,expectedAttempts,failSend,expectedNumber]){
     const actions=[];
-    let mark,timer,waited,premature=false,attempts=0,received=false;
+    let mark,timer,waited,premature=false,attempts=0,received=false, sentNumber;
     const goodbye=createGoodbyePlayback({
       sendMark:value=>{mark=value;},onPlayed:()=>actions.push('hangup'),
       setTimer:(fn,ms)=>{timer=fn;waited=ms;return 1;},clearTimer:()=>{},now:()=>1,
     });
     const call=createConversation({interpret,say:clips=>actions.push(...clips),
-      send:async()=>{attempts++;if(failSend)throw Error('Simulated provider rejection');},
+      prepareNumber:async()=> 'readback',
+      send:async (number)=>{sentNumber=number;attempts++;if(failSend)throw Error('Simulated provider rejection');},
       receipt:value=>{received=value;},note:()=>{},
       finish:()=>{
         actions.push('goodbye');goodbye.begin(1);goodbye.audio();goodbye.complete('completed');
@@ -48,10 +49,10 @@ async function runPractice(interpret){
     try{
       for(const text of utterances){
         if(text===null){
-          const before=actions.length;silence.arm();if(actions.length!==before||waited!==6000)premature=true;timer();
+          const before=actions.length;silence.arm(call.silenceDelay());if(actions.length!==before||waited!==(call.stage()==='receipt'?20000:6000))premature=true;timer();
         }else{await call.heard(text);}
       }
-      const pass=!premature&&attempts===expectedAttempts&&received===receivedExpected&&JSON.stringify(actions)===JSON.stringify(expected);
+      const pass=!premature&&attempts===expectedAttempts&&sentNumber===expectedNumber&&received===receivedExpected&&JSON.stringify(actions)===JSON.stringify(expected);
       return {name,pass,actions,...(!pass?{expected,received,attempts,premature}:{})};
     }catch(error){return {name,pass:false,error:error.message};}
   }

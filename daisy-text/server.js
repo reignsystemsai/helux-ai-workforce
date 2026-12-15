@@ -7,7 +7,7 @@ const { Pool } = require('pg');
 const twilio = require('twilio');
 const WebSocket = require('ws');
 const { prepareSpeech } = require('../personal-call-audio');
-const { createConversation, silenceCheck, SILENCE_MS } = require('./conversation');
+const { createConversation, silenceCheck, SILENCE_MS, RECEIPT_WAIT_MS } = require('./conversation');
 const { classifyAnswer } = require('./classify-answer');
 const { runPractice } = require('./practice');
 const { createGoodbyePlayback } = require('../goodbye-playback');
@@ -28,6 +28,7 @@ const enabled = process.env.DAISY_TEXT_ENABLED === 'true';
 const syntheticPractice = process.env.DAISY_TEXT_PRACTICE_ENABLED === 'true';
 const ownerSmokeOnly = process.env.DAISY_TEXT_OWNER_SMOKE_ONLY !== 'false';
 const speechSilenceMs = 550;
+const greetingAfterAnswerMs = 1500;
 const functions = 'https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const terminal = new Set(['completed', 'busy', 'failed', 'no-answer', 'canceled']);
@@ -62,13 +63,15 @@ const confirm = "I'll text that to the number I'm calling, is that okay?";
 const fixed = {
   confirm,
   silence:"Are you still there?",
-  sent:"It's on its way. Did the text come through?",
+  sent:"It's on its way.",
   got:"Perfect, I'll let Doug know you received it. " + closing,
   closing,
   goodbye:"Thanks, I'll let Doug know. Bye!",
   failed:"I couldn't confirm the text was sent. " + closing,
   working:"I'm sending it now.",
-  notReceived:"I'll let Doug know it hasn't arrived. " + closing,
+  notReceived:"It can take a minute — please check your spam folder too. I'll let Doug know so he can resend. " + closing,
+  askNumber:"What number should I text?",
+  messageGoodbye:"I'll pass that along to Doug. Thanks, bye!",
   receipt:"Did the text come through?",
   destination:"I can only text the number I'm calling. " + closing,
   declined:"Okay. " + closing,
@@ -99,7 +102,7 @@ let practiceSenderStatus='unchecked';
 
 app.use(express.json({limit:'64kb'}),express.urlencoded({extended:false,limit:'32kb'}));
 app.get('/build',(_req,res)=>res.json({section:'Daisy Text Calls',trigger:'TEXT',skill:skill.split('\n')[0],revision:process.env.RENDER_GIT_COMMIT||null,
-  isolated_calls_table:'daisy_text_calls',silence_prompt_ms:SILENCE_MS,live_calls_enabled:enabled,synthetic_practice_enabled:syntheticPractice,owner_smoke_only:ownerSmokeOnly,sms_sender_status:practiceSenderStatus,end_of_speech_ms:speechSilenceMs}));
+  isolated_calls_table:'daisy_text_calls',silence_prompt_ms:SILENCE_MS,receipt_wait_ms:RECEIPT_WAIT_MS,greeting_after_answer_ms:greetingAfterAnswerMs,live_calls_enabled:enabled,synthetic_practice_enabled:syntheticPractice,owner_smoke_only:ownerSmokeOnly,sms_sender_status:practiceSenderStatus,end_of_speech_ms:speechSilenceMs}));
 app.get('/health',async(_req,res)=>{
   if(!base||!key||!apiKey||!auth||!account||!sender)return res.sendStatus(503);
   try{await storage();res.sendStatus(200);}catch{res.sendStatus(503);}
@@ -193,10 +196,13 @@ async function report(id){
       if(delivery)text={...text,status:delivery.status,error_code:delivery.errorCode};
     }
     const notes=Array.isArray(row.result.messages_for_doug)?row.result.messages_for_doug.slice(0,4):[];
-    const bullets=[...notes];
-    if(text?.sid&&['failed','undelivered','canceled'].includes(text.status))bullets.push('The text provider reported '+text.status+'. Received: '+(text.received?'YES':'NO')+'.');
-    else if(text?.sid)bullets.push('📱 Text submitted: '+row.payload.message.label+' → '+row.payload.to+'. Received: '+(text.received?'YES':'NO')+'.');
-    else bullets.push(text?.status==='submitting'?'Text submission could not be confirmed.':'No text was sent.');
+    const bullets=[
+      'Message delivered: '+(text?.received?'YES':'NO'),
+      'What they said: '+(notes.length?notes.join(' '):text?.received?'They confirmed the text arrived.':'No additional message.'),
+    ];
+    if(text?.sid)bullets.push('Sent: '+row.payload.message.label+' → '+(text.to||row.payload.to)+'. Received: '+(text.received?'YES':'NO')+'.'+(text.corrected_number?' ⚠️ Sent to corrected number':''));
+    else bullets.push('Sent: '+(text?.status==='submitting'?'Submission unconfirmed.':'No text sent.'));
+    if(['failed','undelivered','canceled'].includes(text?.status))bullets.push('Provider status: '+text.status+'.');
     const body=JSON.stringify({action_id:row.id,call_sid:row.sid,status:row.state,transcript:row.transcript,
       result:{...row.result,...(text?{personal_vault_text:text}:{}),summary_source:'daisy_text_call',summary_bullets:bullets,summary:bullets.join(' ')},provider_updated_at:row.updated_at});
     const stamp=String(Date.now());
@@ -232,13 +238,13 @@ setInterval(async()=>{
 sockets.on('connection',socket=>{
   let row, streamSid, ai, conversation, sessionReady=false, activeMark=null;
   let turn=0, markCounter=0, lastStop=null, voicedTurn=null, firstAudio=null, closed=false, finishing=false;
-  let readinessTimer, idle, hangupSafety, queuedReply, callerSpeaking=false;
+  let readinessTimer, openingTimer, idle, hangupSafety, queuedReply, callerSpeaking=false;
   let answerQueue=Promise.resolve(), processing=0;
   const speechTurns=new Map();
   const transcript=[], replyTiming=[], notes=[], buffered=[];
   let textResult=null, resultWrites=Promise.resolve();
   const silence=silenceCheck({speak:()=>{if(!callerSpeaking&&!processing&&!activeMark)tell(['silence']);}});
-  function armSilence(){if(!closed&&!finishing&&!callerSpeaking&&!activeMark&&!processing)silence.arm();}
+  function armSilence(){if(firstAudio&&!closed&&!finishing&&!callerSpeaking&&!activeMark&&!processing)silence.arm(conversation.silenceDelay());}
   const write=patch=>{
     if(!row)return;
     resultWrites=resultWrites.then(()=>pool.query('update daisy_text_calls set transcript=$2,result=result||$3,updated_at=now() where id=$1',
@@ -258,7 +264,7 @@ sockets.on('connection',socket=>{
     const clips=entries.map(x=>typeof x==='string'?row.audio[x]:x).filter(Boolean);
     if(!clips.length||closed)return;
     silence.cancel();
-    if(!firstAudio){firstAudio=new Date().toISOString();write({first_audio_to_stream_at:firstAudio});}
+    if(!firstAudio){firstAudio=new Date().toISOString();const answerAt=row.result.answer_webhook_at;write({first_audio_to_stream_at:firstAudio,greeting_clock:'answer_webhook',...Number.isFinite(Date.parse(answerAt))?{answer_to_greeting_ms:Date.parse(firstAudio)-Date.parse(answerAt)}:{}});}
     const at=Date.now();
     if(source&&voicedTurn!==source.turn){
       voicedTurn=source.turn;replyTiming.push({turn:source.turn,speech_stop_to_first_audio_ms:at-source.at});
@@ -273,7 +279,7 @@ sockets.on('connection',socket=>{
     if(callerSpeaking){queuedReply={entries,source};return;}
     play(entries,source);
   }
-  function finish(reason,source){
+  function finish(reason,source,goodbyeClip='goodbye'){
     if(finishing||closed)return;
     finishing=true;silence.cancel();clearTimeout(idle);
     if(activeMark)viaTwilio({event:'clear'});
@@ -281,19 +287,27 @@ sockets.on('connection',socket=>{
     write({normal_end_requested:true,outcome:'completed',ending:reason,messages_for_doug:notes,personal_vault_text:textResult,
       stopped_reply_timing:replyTiming});
     goodbye.begin(++markCounter);
-    play(['goodbye'],source);
+    play([goodbyeClip],source);
     goodbye.audio();
     goodbye.complete('completed');
   }
-  async function sendText(){
-    if(!await eligibleToText(row.id,row.payload.to,row.payload.brief))throw Error('SMS is no longer allowed');
+  async function prepareNumber(number){
+    const spoken=[...number.replace('+','')].join(', ');
+    const line="I heard "+spoken+". Is that right?";
+    const audio=await prepareSpeech(line,{key:apiKey,voice:process.env.OPENAI_VOICE||'marin',language:'English'});
+    return {line,audio};
+  }
+  async function sendText(corrected){
+    const to=corrected||row.payload.to;
+    if(ownerSmokeOnly&&to!==testPhone)throw Error('This call cannot text a different number');
+    if(!await eligibleToText(row.id,to,row.payload.brief))throw Error('SMS is no longer allowed');
     const claim=await pool.query(
       "update daisy_text_calls set result=result||$2 where id=$1 and not (result ? 'personal_vault_text') and state='in-progress' returning id",
       [row.id,{personal_vault_text:{status:'submitting',received:false}}]);
     if(!claim.rowCount)throw Error('This SMS already has a send attempt or the call ended');
     textResult={status:'submitting',received:false};
-    const message=await phone.messages.create({from:smsSender,to:row.payload.to,body:row.payload.message.body});
-    textResult={sid:message.sid,item:row.payload.brief.item||null,sender:smsSender,status:message.status,received:false};
+    const message=await phone.messages.create({from:smsSender,to,body:row.payload.message.body});
+    textResult={sid:message.sid,item:row.payload.brief.item||null,sender:smsSender,to,corrected_number:!!corrected,status:message.status,received:false};
     write({personal_vault_text:textResult});
     if(!message.sid||['failed','undelivered','canceled'].includes(message.status))throw Error('SMS provider declined the send');
   }
@@ -351,11 +365,13 @@ sockets.on('connection',socket=>{
         row=saved;streamSid=event.start.streamSid;live.set(row.id,socket);
         conversation=createConversation({
           interpret:input=>classifyAnswer({...input,apiKey}),
-          say:tell,send:sendText,finish,listen:()=>!closed&&!finishing,
+          say:tell,send:sendText,prepareNumber,finish,listen:()=>!closed&&!finishing,
           receipt:value=>{if(textResult){textResult={...textResult,received:value};write({personal_vault_text:textResult});}},
           note:value=>notes.push(value),
         });
-        play(['opening']);idleTimer();connectAudio();
+        const answered=Date.parse(row.result.answer_webhook_at);
+        const delay=Number.isFinite(answered)?Math.max(0,greetingAfterAnswerMs-(Date.now()-answered)):greetingAfterAnswerMs;
+        openingTimer=setTimeout(()=>{tell(['opening']);idleTimer();},delay);connectAudio();
       }else if(event.event==='media'&&row&&!finishing){
         if(sessionReady)viaAI({type:'input_audio_buffer.append',audio:event.media.payload});
         else if(buffered.length<300)buffered.push(event.media.payload);
@@ -368,7 +384,7 @@ sockets.on('connection',socket=>{
     }catch{socket.close(1008);}
   });
   socket.on('close',async()=>{
-    closed=true;silence.cancel();clearTimeout(idle);clearTimeout(hangupSafety);clearTimeout(readinessTimer);
+    closed=true;silence.cancel();clearTimeout(idle);clearTimeout(hangupSafety);clearTimeout(readinessTimer);clearTimeout(openingTimer);
     goodbye.invalidate();ai?.close();
     if(!row)return;
     await answerQueue;
