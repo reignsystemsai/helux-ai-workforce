@@ -125,7 +125,6 @@ export async function startBrowser() {
 
 export async function createPage(browser) {
   const context = await browser.newContext({
-    javaScriptEnabled: false,
     serviceWorkers: "block",
     acceptDownloads: false,
     viewport: { width: 1280, height: 800 },
@@ -145,7 +144,7 @@ export async function createPage(browser) {
             contentType: document.mime,
             body: document.body,
             headers: {
-              "content-security-policy": "default-src 'none'; style-src https: 'unsafe-inline'; img-src https: data:; font-src https: data:; base-uri 'none'; form-action 'none'; frame-src 'none'; sandbox",
+              "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src https: 'unsafe-inline'; img-src https: data:; font-src https: data:; base-uri 'none'; form-action 'none'; frame-src 'none'; sandbox allow-scripts",
             },
           });
           return;
@@ -156,7 +155,7 @@ export async function createPage(browser) {
         }
         if (request.method() === "GET" && !request.isNavigationRequest() &&
             ["stylesheet", "image", "font"].includes(request.resourceType()) &&
-            origins.has(url.origin) && !url.search &&
+            origins.has(url.origin) && (!url.search || /^\?v=[\w.-]+$/.test(url.search)) &&
             /\.(?:css|png|jpe?g|webp|avif|gif|ico|svg|woff2?)$/i.test(url.pathname) && assets < 30) {
           assets += 1;
           const response = await getPublic(address(url), Date.now() + 4_000);

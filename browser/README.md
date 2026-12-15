@@ -2,7 +2,7 @@
 
 Render private Docker service in Virginia. Use `browser/render.yaml` for a standalone Blueprint with automatic sync disabled, or create a Private Service named `browser` with the `browser` root directory, Docker runtime, and the settings in that file. The image and npm package use the same pinned Playwright version.
 
-Start with the paid 512 MB instance after Doug approves the charge. Run one browser session or job at a time and check memory and sandbox startup on Render before expanding usage. Use the service's internal address with the matching per-agent key. Supply the existing OpenAI key as a Render secret and distribute each browser key only to its matching Render agent. Helix, Cody, and Millie run from the DPAHelpCenter repository. Their callers need the internal address and agent credential.
+Use the owner-approved Standard 2 GB instance. Run one browser session or job at a time and check memory and sandbox startup on Render before expanding usage. Use the service's internal address with the matching per-agent key. Supply the existing OpenAI key as a Render secret and distribute each browser key only to its matching Render agent. Helix, Cody, and Millie run from the DPAHelpCenter repository. Their callers need the internal address and agent credential.
 
 ## API
 
@@ -22,7 +22,7 @@ Retry a 429 with backoff. Close direct sessions when finished. Jobs close their 
 
 ## Site access and owner review
 
-`BROWSER_PUBLIC_PAGES` contains the comma-separated HTTPS URLs Doug has authorized for read-only browsing. The default covers the two homepage addresses for DPA Help Center. Include targets for any permitted redirects. Chromium renders isolated snapshots with website JavaScript disabled. Click follows reviewed links and type edits a field in the snapshot. Forms, sign-in, purchases, messaging, publishing, and deleting are disabled.
+`BROWSER_PUBLIC_PAGES` contains the comma-separated HTTPS URLs Doug has authorized for read-only browsing. The default covers the two homepage addresses for DPA Help Center. Include targets for any permitted redirects. Chromium renders isolated snapshots. Inline JavaScript can render page content. Browser networking, external scripts, and form submissions are blocked. A restricted broker can load static assets from reviewed site origins. Click follows reviewed links and type edits a field in the snapshot. Forms, sign-in, purchases, messaging, publishing, and deleting are disabled.
 
 The model returns an English `owner_review` result to the requesting agent for work that needs Doug. This service does not send approval texts or execute restricted actions after a reply. A caller can take the proposed action to the existing owner workflow for independent review.
 

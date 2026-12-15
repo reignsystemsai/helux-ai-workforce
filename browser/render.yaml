@@ -3,7 +3,7 @@ services:
     name: browser
     runtime: docker
     region: virginia
-    plan: starter
+    plan: standard
     rootDir: browser
     autoDeployTrigger: "off"
     envVars:
@@ -17,5 +17,3 @@ services:
         generateValue: true
       - key: BROWSER_KEY_MILLIE
         generateValue: true
-      - key: OPENAI_API_KEY
-        sync: false
