@@ -38,12 +38,18 @@ private service and Helix with the same dedicated `BROWSER_CONTROL_KEY` (at leas
 `BROWSER_PRIVATE_URL` on Helix to the service's Render internal HTTP address.
 The existing per-agent endpoint and browser credentials still work independently.
 
-Helix waits in Supabase for an owner reply or approval. Chromium keeps the job
-page isolated while it waits. The DPA intake traffic is captured as a single
-prepared request. Only Helix's approval continuation can release it. The
-browser records the approved submission attempt and its result with the job ID.
-A Render restart discards any unsubmitted draft. A submission with an uncertain
-receipt requires checking PrepHub before retrying.
+Helix stores an encrypted browser checkpoint in Supabase before requesting a
+reply or an approval. Each pause has a 72-hour response window. Chromium closes
+after each step. A new instance reconstructs the local draft or restores the exact
+approved intake payload from its checkpoint. Keep the configured control key
+available across deployments because it also protects these checkpoints.
+
+The `browser-submission-permit` Supabase function validates a short-lived,
+job-specific lease against the YES decision before allowing a single submission.
+It stores the website result for recovery. A submission with an uncertain receipt
+requires checking PrepHub before retrying. An expired or unrecoverable job is
+reported to Lifestyle 6. Runtime checkpoint and submission events include the job
+ID and instance boot ID for restart verification.
 
 The initial write integration covers the DPA Help Center eligibility form. Other
 pages use the reviewed public-page allowlist. Unreviewed destinations or write
