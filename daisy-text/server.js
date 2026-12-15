@@ -77,11 +77,20 @@ const fixed = {
   declined:"Okay. " + closing,
   tell:"What would you like me to tell Doug?",
 };
+const digitNames=['zero','one','two','three','four','five','six','seven','eight','nine'];
+const digitLines=Object.fromEntries(digitNames.map((name,index)=>['digit'+index,name]));
+let reusableAudio;
 function prepareAudioFor(label) {
-  const lines = {...fixed, opening:"Hi! This is Daisy, Doug's digital assistant. Doug asked me to send " + label + ". " + confirm};
+  const lines = {...fixed,...digitLines,readbackStart:"I heard",readbackEnd:"Is that right?", opening:"Hi! This is Daisy, Doug's digital assistant. Doug asked me to send " + label + ". " + confirm};
   const speech = {key:apiKey,voice:process.env.OPENAI_VOICE || 'marin',language:'English'};
-  return Promise.all(Object.entries(lines).map(async ([name,line]) => [name,{line,audio:await prepareSpeech(line,speech)}]))
-    .then(Object.fromEntries);
+  const {opening,...reusable}=lines;
+  if(!reusableAudio){
+    reusableAudio=Promise.all(Object.entries(reusable).map(async ([name,line])=>[
+      name,{line,audio:await prepareSpeech(line,speech)},
+    ])).then(Object.fromEntries).catch(error=>{reusableAudio=null;throw error;});
+  }
+  return Promise.all([reusableAudio,prepareSpeech(opening,speech)])
+    .then(([clips,audio])=>({...clips,opening:{line:opening,audio}}));
 }
 
 async function eligibleToText(id,to,brief) {
@@ -291,11 +300,14 @@ sockets.on('connection',socket=>{
     goodbye.audio();
     goodbye.complete('completed');
   }
-  async function prepareNumber(number){
-    const spoken=[...number.replace('+','')].join(', ');
-    const line="I heard "+spoken+". Is that right?";
-    const audio=await prepareSpeech(line,{key:apiKey,voice:process.env.OPENAI_VOICE||'marin',language:'English'});
-    return {line,audio};
+  function prepareNumber(number){
+    const digits=[...number.replace('+','')];
+    const pieces=[row.audio.readbackStart,...digits.map(digit=>row.audio['digit'+digit]),row.audio.readbackEnd];
+    // Readback is assembled locally. Digits from this call never form a TTS request.
+    return {
+      line:"I heard "+digits.map(digit=>digitNames[Number(digit)]).join(', ')+". Is that right?",
+      audio:Buffer.concat(pieces.map(piece=>Buffer.from(piece.audio,'base64'))).toString('base64'),
+    };
   }
   async function sendText(corrected){
     const to=corrected||row.payload.to;
