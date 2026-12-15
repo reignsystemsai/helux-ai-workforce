@@ -6,7 +6,10 @@ const { createHmac, randomUUID, timingSafeEqual } = require('node:crypto');
 const { Pool } = require('pg');
 const twilio = require('twilio');
 const WebSocket = require('ws');
-const { prepareSpeech, words, emailFromSpeech, spellEmail } = require('../personal-call-audio');
+const { prepareSpeech } = require('../personal-call-audio');
+const { createConversation, silenceCheck, SILENCE_MS } = require('./conversation');
+const { classifyAnswer } = require('./classify-answer');
+const { runPractice } = require('./practice');
 const { createGoodbyePlayback } = require('../goodbye-playback');
 const { authorizeLiveOutbound } = require('../outbound-dispatch-gate');
 
@@ -20,7 +23,6 @@ const sender = process.env.TWILIO_FROM_NUMBER;
 const model = process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime';
 const vaultItem = 'dpa-welcome';
 const speechSilenceMs = 550;
-const responseFallbackMs = 420;
 const functions = 'https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const addressPattern = /^[^\s@]+@[^\s@]+\.[a-z]+$/i;
@@ -53,7 +55,7 @@ const callback = (row,kind) => base + '/' + kind + '?id=' + row.id + '&token=' +
 const closing = "Anything else you'd like me to share with Doug before I let you go?";
 const closingAudio = "Perfect, I'll let Doug know you received it. " + closing;
 const fixed = {
-  here:"I'm here.",
+  silence:"Are you still there?",
   sent:"Excellent, it's on its way. Let me know when it arrives, and I'll let Doug know you got it.",
   got:closingAudio,
   closing,
@@ -62,23 +64,14 @@ const fixed = {
   mismatch:"I'll check with Doug before sending to a different address. " + closing,
   failed:"I couldn't confirm the email was sent. " + closing,
   working:"I'm sending it now.",
-  wait:"Please let me know when the email arrives.",
-  receipt:"Did the welcome email arrive?",
+  notReceived:"I’ll let Doug know it hasn’t arrived yet. " + closing,
+  receipt:"Did the email come through?",
   acknowledged:"I'll pass that along to Doug. " + closing,
   tell:"What would you like me to tell Doug?",
 };
-const answerYes = text => /^(?:yes(?: .*)?|(?:yeah|yep|yup)(?: that(?: s| is) (?:right|correct|my email(?: address)?)| it is)?|that(?: s| is) my email(?: address)?|correct|that s (?:right|correct)|that is (?:right|correct)|i agree(?: with (?:that|it))?|absolutely|it is)$/.test(text) &&
-  !/\b(?:but|wrong|different|no|not|neither)\b/.test(text);
-const saysHello = text => /^(?:hello|hi|hey|are you there|can you hear me)(?: hello)*$/.test(text);
-const endsNow = text => /^(?:bye|goodbye|i have to go|stop|stop calling|wrong number|that s it|that s all|nothing else|no that s it)$/.test(text);
-const gotEmail = text => {
-  const confirmation = text.replace(/^daisy\s+/, '').replace(/^i said\s+/, '');
-  return /^(?:yes|correct|(?:yes |yeah )?(?:i )?(?:got it|got the (?:welcome )?email|received it|received the (?:welcome )?email|see it|have it|it arrived|the (?:welcome )?email arrived|it s here|it s in my inbox|it came(?: in| through)?))(?: (?:thanks|thank you|now))?$/.test(confirmation);
-};
-
 function prepareAudioFor(address) {
   const question = "I have your email as " + address + ". Is that correct?";
-  const lines = { ...fixed, question, opening:"Hi! This is Daisy, Doug's digital assistant. Doug asked me to send you our welcome email. " + question };
+  const lines = { ...fixed, question, confirmSimple:"Just to confirm, is " + address + " right?", opening:"Hi! This is Daisy, Doug's digital assistant. Doug asked me to send you our welcome email. " + question };
   const speech = { key:apiKey, voice:process.env.OPENAI_VOICE || 'marin', language:'English' };
   return Promise.all(Object.entries(lines).map(async ([name,line]) => [name,{line,audio:await prepareSpeech(line,speech)}]))
     .then(Object.fromEntries);
@@ -86,11 +79,33 @@ function prepareAudioFor(address) {
 
 app.use(express.json({limit:'64kb'}),express.urlencoded({extended:false,limit:'32kb'}));
 app.get('/build',(_req,res)=>res.json({section:'Daisy Email Calls',trigger:'EMAIL',skill:skill.split('\n')[0],revision:process.env.RENDER_GIT_COMMIT||null,
-  isolated_calls_table:'daisy_email_calls',dead_air_fallback_ms:responseFallbackMs,end_of_speech_ms:speechSilenceMs}));
+  isolated_calls_table:'daisy_email_calls',silence_prompt_ms:SILENCE_MS,semantic_classification:true,end_of_speech_ms:speechSilenceMs}));
 app.get('/health',async(_req,res)=>{
   if(!base||!key||!apiKey||!auth||!account||!sender)return res.sendStatus(503);
   try{await storage();res.sendStatus(200);}catch{res.sendStatus(503);}
 });
+const practiceRevision=process.env.RENDER_GIT_COMMIT||'local';
+let practicePromise;
+function initializePractice(){
+  if(!practicePromise)practicePromise=(async()=>{
+    await pool.query('create table if not exists daisy_email_practice_results (revision text primary key, results jsonb, updated_at timestamptz not null default now())');
+    const existing=(await pool.query('select results from daisy_email_practice_results where revision=$1',[practiceRevision])).rows[0];
+    if(existing?.results)return existing.results;
+    await pool.query('insert into daisy_email_practice_results(revision) values($1) on conflict do nothing',[practiceRevision]);
+    const checks=await runPractice(input=>classifyAnswer({...input,apiKey}));
+    await pool.query('update daisy_email_practice_results set results=$2,updated_at=now() where revision=$1',[practiceRevision,JSON.stringify(checks)]);
+    return checks;
+  })().catch(error=>{practicePromise=null;throw error;});
+  return practicePromise;
+}
+app.get('/practice',async(_req,res)=>{
+  try{
+    const row=(await pool.query('select results from daisy_email_practice_results where revision=$1',[practiceRevision])).rows[0];
+    const checks=row?.results;
+    return res.json({revision:practiceRevision,state:Array.isArray(checks)?'complete':'pending',checks:checks??[]});
+  }catch{return res.status(503).json({revision:practiceRevision,state:'pending',checks:[]});}
+});
+
 app.post('/calls',async(req,res)=>{
   if(!authorized(req))return res.sendStatus(401);
   const {action_id:id,phone:to,personal_vault_email:email}=req.body||{};
@@ -184,11 +199,15 @@ setInterval(async()=>{
 },7000).unref();
 
 sockets.on('connection',socket=>{
-  let row, streamSid, ai, sessionReady=false, stage='confirm', previousQuestion='question', activeMark=null;
-  let turn=0, markCounter=0, lastStop=null, voicedTurn=null, firstAudio=null, unsure=false, closed=false, finishing=false;
-  let readinessTimer, deadline, idle, hangupSafety, finishLimit, requestInProgress, queuedReply, callerSpeaking=false;
+  let row, streamSid, ai, conversation, sessionReady=false, activeMark=null;
+  let turn=0, markCounter=0, lastStop=null, voicedTurn=null, firstAudio=null, closed=false, finishing=false;
+  let readinessTimer, idle, hangupSafety, queuedReply, callerSpeaking=false;
+  let answerQueue=Promise.resolve(), processing=0;
+  const speechTurns=new Map();
   const transcript=[], replyTiming=[], notes=[], buffered=[];
   let emailResult=null, resultWrites=Promise.resolve();
+  const silence=silenceCheck({speak:()=>{if(!callerSpeaking&&!processing&&!activeMark)tell(['silence']);}});
+  function armSilence(){if(!closed&&!finishing&&!callerSpeaking&&!activeMark&&!processing)silence.arm();}
   const write=patch=>{
     if(!row)return;
     resultWrites=resultWrites.then(()=>pool.query('update daisy_email_calls set transcript=$2,result=result||$3,updated_at=now() where id=$1',
@@ -207,6 +226,7 @@ sockets.on('connection',socket=>{
   function play(entries,source=lastStop) {
     const clips=entries.map(x=>typeof x==='string'?row.audio[x]:x).filter(Boolean);
     if(!clips.length||closed)return;
+    silence.cancel();
     if(!firstAudio){firstAudio=new Date().toISOString();write({first_audio_to_stream_at:firstAudio});}
     const at=Date.now();
     if(source&&voicedTurn!==source.turn){
@@ -222,93 +242,42 @@ sockets.on('connection',socket=>{
     if(callerSpeaking){queuedReply={entries,source};return;}
     play(entries,source);
   }
-  function finish(reason){
+  function finish(reason,source){
     if(finishing||closed)return;
-    finishing=true;clearTimeout(deadline);clearTimeout(idle);
+    finishing=true;silence.cancel();clearTimeout(idle);
     if(activeMark)viaTwilio({event:'clear'});
     activeMark=null;
     write({normal_end_requested:true,outcome:'completed',ending:reason,messages_for_doug:notes,personal_vault_email:emailResult,
       stopped_reply_timing:replyTiming});
     goodbye.begin(++markCounter);
-    play(['goodbye']);
+    play(['goodbye'],source);
     goodbye.audio();
     goodbye.complete('completed');
-    finishLimit=setTimeout(()=>{if(!closed)void hangingUp();},15000);
   }
-  async function sendWelcome(source){
-    if(requestInProgress||emailResult?.id)return;
-    stage='sending';previousQuestion='working';unsure=false;
-    if(voicedTurn!==source?.turn)tell(['working'],source);
-    requestInProgress=(async()=>{
-      try{
-        const email=row.payload.email;
-        const result=await fetch(functions+'manager-daisy',{method:'POST',headers:{'Content-Type':'application/json','x-helux-key':key},
-          body:JSON.stringify({action:'personal_vault_email',action_id:row.id,item:email.item,address:email.address}),
-          signal:AbortSignal.timeout(14000)});
-        const data=await result.json();
-        if(!result.ok||!data.id)throw Error('Welcome send not accepted');
-        emailResult={item:email.item,address:email.address,id:data.id,resend_id:data.id,status:'accepted',received:false};
-        write({personal_vault_email:emailResult});
-        if(!closed&&!finishing){stage='receipt';previousQuestion='receipt';tell(['sent'],source);}
-      }catch(error){
-        if(!closed&&!finishing){stage='closing';previousQuestion='closing';tell(['failed'],source);}
-        console.error('EMAIL welcome send failed',row.id,error.message);
-      }
-    })();
+  async function sendWelcome(){
+    const email=row.payload.email;
+    const result=await fetch(functions+'manager-daisy',{method:'POST',headers:{'Content-Type':'application/json','x-helux-key':key},
+      body:JSON.stringify({action:'personal_vault_email',action_id:row.id,item:email.item,address:email.address}),
+      signal:AbortSignal.timeout(14000)});
+    const data=await result.json();
+    if(!result.ok||!data.id)throw Error('Welcome send not accepted');
+    emailResult={item:email.item,address:email.address,id:data.id,resend_id:data.id,status:'accepted',received:false};
+    write({personal_vault_email:emailResult});
   }
-  function unclear(source){
-    if(unsure){if(voicedTurn!==source?.turn)tell(['here'],source);return;}
-    unsure=true;tell([previousQuestion],source);
-  }
-  async function heard(transcriptText){
-    if(!row||closed||finishing)return;
-    const text=String(transcriptText||'').trim();
-    const source=lastStop;
-    clearTimeout(deadline);
-    if(!text){unclear(source);return;}
-    log('client',text);
-    const normalized=words(text);
-    if(saysHello(normalized)){tell(voicedTurn===source?.turn?[previousQuestion]:['here',previousQuestion],source);return;}
-    if(endsNow(normalized)){finish('Caller ended the conversation');return;}
-    if(stage==='sending'){tell(['working'],source);return;}
-    if(stage==='confirm'||stage==='readback'){
-      if(answerYes(normalized)){await sendWelcome(source);return;}
-      if(/^(?:no|incorrect|wrong|wrong address|that s wrong)$/.test(normalized)){
-        stage='address';previousQuestion='requestAddress';unsure=false;tell(['requestAddress'],source);return;
-      }
-    }
-    if(stage==='address'||stage==='confirm'){
-      const claimed=emailFromSpeech(text);
-      if(claimed){
-        const matches=claimed===row.payload.email.address;
-        const line="I heard "+spellEmail(claimed)+".";
-        tell(['here'],source);
-        const audio=await prepareSpeech(line,{key:apiKey,voice:process.env.OPENAI_VOICE||'marin',language:'English'}).catch(()=>null);
-        stage=matches?'readback':'closing';
-        previousQuestion=matches?'question':'closing';
-        tell([audio?{line,audio}:null,matches?'question':'mismatch'],source);
-        return;
-      }
-    }
-    if(stage==='receipt'){
-      if(gotEmail(normalized)){
-        emailResult={...emailResult,received:true};write({personal_vault_email:emailResult});
-        stage='closing';previousQuestion='closing';unsure=false;tell(['got'],source);return;
-      }
-      if(/^(?:no|not yet|nothing yet|i don t see it|i haven t received it)$/.test(normalized)){
-        tell(['wait'],source);return;
-      }
-    }
-    if(stage==='closing'){
-      if(/^(?:no|no thanks|no thank you|all set)$/.test(normalized)){finish('Caller had nothing else to add');return;}
-      if(/^(?:yes|yes please)$/.test(normalized)){stage='message';previousQuestion='tell';unsure=false;tell(['tell'],source);return;}
-    }
-    if(stage==='message'||stage==='closing'){
-      if(normalized.split(' ').length>=3&&!/\b(?:what|who|where|how|why)\b/.test(normalized)){
-        notes.push(text);stage='closing';previousQuestion='closing';unsure=false;tell(['acknowledged'],source);return;
-      }
-    }
-    unclear(source);
+  function queueAnswer(event){
+    const text=String(event.transcript||'').trim();
+    if(!text){armSilence();return;}
+    const source=speechTurns.get(event.item_id)||lastStop;
+    speechTurns.delete(event.item_id);
+    processing++;silence.cancel();
+    answerQueue=answerQueue.then(async()=>{
+      if(closed||finishing)return;
+      log('client',text);
+      const result=await conversation.heard(text,source);
+      if(!result?.ignored)idleTimer();
+    }).catch(error=>console.error('EMAIL answer processing',row.id,error.name)).finally(()=>{
+      processing--;armSilence();
+    });
   }
   function connectAudio(){
     ai=new WebSocket('wss://api.openai.com/v1/realtime?model='+encodeURIComponent(model),{headers:{Authorization:'Bearer '+apiKey}});
@@ -321,23 +290,21 @@ sockets.on('connection',socket=>{
         const event=JSON.parse(raw);
         if(event.type==='session.updated'){clearTimeout(readinessTimer);sessionReady=true;for(const payload of buffered.splice(0))viaAI({type:'input_audio_buffer.append',audio:payload});}
         if(event.type==='input_audio_buffer.speech_started'&&!finishing){
-          callerSpeaking=true;clearTimeout(deadline);queuedReply=null;
-          if(activeMark){activeMark=null;viaTwilio({event:'clear'});}
-          idleTimer();
+          callerSpeaking=true;silence.cancel();
         }
         if(event.type==='input_audio_buffer.speech_stopped'&&!finishing){
-          callerSpeaking=false;lastStop={turn:++turn,at:Date.now()};const stopped=lastStop;
-          clearTimeout(deadline);deadline=setTimeout(()=>{if(!closed&&!finishing)tell(['here'],stopped);},responseFallbackMs);
+          callerSpeaking=false;lastStop={turn:++turn,at:Date.now()};
+          if(event.item_id)speechTurns.set(event.item_id,lastStop);
           if(queuedReply){const next=queuedReply;queuedReply=null;tell(next.entries,next.source);}
-          idleTimer();
+          armSilence();
         }
-        if(event.type==='conversation.item.input_audio_transcription.completed')void heard(event.transcript).catch(()=>unclear(lastStop));
-        if(event.type==='conversation.item.input_audio_transcription.failed'){clearTimeout(deadline);unclear(lastStop);}
-        if(event.type==='error'&&!sessionReady){tell(['failed']);finish('Speech provider unavailable');}
-      }catch{if(sessionReady&&!finishing)unclear(lastStop);}
+        if(event.type==='conversation.item.input_audio_transcription.completed')queueAnswer(event);
+        if(event.type==='conversation.item.input_audio_transcription.failed'){speechTurns.delete(event.item_id);armSilence();}
+        if(event.type==='error'&&!sessionReady)finish('Speech provider unavailable');
+      }catch{armSilence();}
     });
-    ai.on('error',()=>{if(!closed&&!finishing){tell(['failed']);finish('Speech provider unavailable');}});
-    readinessTimer=setTimeout(()=>{if(!sessionReady&&!closed){tell(['failed']);finish('Speech provider unavailable');}},7000);
+    ai.on('error',()=>{if(!closed&&!finishing)finish('Speech provider unavailable');});
+    readinessTimer=setTimeout(()=>{if(!sessionReady&&!closed)finish('Speech provider unavailable');},7000);
   }
   socket.on('message',async raw=>{
     try{
@@ -348,12 +315,19 @@ sockets.on('connection',socket=>{
         const saved=await read(custom.id);
         if(!saved||!equal(saved.token,custom.token)||saved.sid!==event.start.callSid)return socket.close(1008);
         row=saved;streamSid=event.start.streamSid;live.set(row.id,socket);
+        const lines=Object.fromEntries(Object.entries(row.audio).map(([name,clip])=>[name,clip.line]));
+        conversation=createConversation({address:row.payload.email.address,lines,
+          interpret:input=>classifyAnswer({...input,apiKey}),
+          say:tell,send:sendWelcome,finish,listen:()=>!closed&&!finishing,
+          receipt:value=>{if(emailResult){emailResult={...emailResult,received:value};write({personal_vault_email:emailResult});}},
+          note:value=>notes.push(value),
+        });
         play(['opening']);idleTimer();connectAudio();
       }else if(event.event==='media'&&row&&!finishing){
         if(sessionReady)viaAI({type:'input_audio_buffer.append',audio:event.media.payload});
         else if(buffered.length<300)buffered.push(event.media.payload);
       }else if(event.event==='mark'&&row){
-        if(!finishing&&activeMark===event.mark.name)activeMark=null;
+        if(!finishing&&activeMark===event.mark.name){activeMark=null;armSilence();}
         if(finishing&&goodbye.acknowledge(event.mark.name)){
           hangupSafety=setTimeout(()=>{if(!closed)void hangingUp();},8000);
         }
@@ -361,10 +335,10 @@ sockets.on('connection',socket=>{
     }catch{socket.close(1008);}
   });
   socket.on('close',async()=>{
-    closed=true;clearTimeout(deadline);clearTimeout(idle);clearTimeout(hangupSafety);clearTimeout(finishLimit);clearTimeout(readinessTimer);
+    closed=true;silence.cancel();clearTimeout(idle);clearTimeout(hangupSafety);clearTimeout(readinessTimer);
     goodbye.invalidate();ai?.close();
     if(!row)return;
-    await requestInProgress;
+    await answerQueue;
     write({stopped_reply_timing:replyTiming,messages_for_doug:notes,personal_vault_email:emailResult});
     await resultWrites;live.delete(row.id);await report(row.id).catch(()=>{});
   });
@@ -374,5 +348,7 @@ server.on('upgrade',(req,socket,head)=>{
   if(req.url!=='/media'){socket.destroy();return;}
   sockets.handleUpgrade(req,socket,head,ws=>sockets.emit('connection',ws,req));
 });
-if(require.main===module)server.listen(Number(process.env.PORT)||10000,'0.0.0.0');
-module.exports={answerYes,saysHello,endsNow,gotEmail};
+if(require.main===module)server.listen(Number(process.env.PORT)||10000,'0.0.0.0',()=>{
+  if(process.env.RENDER_GIT_COMMIT)void initializePractice().catch(error=>console.error('EMAIL practice failed',error.message));
+});
+module.exports={createConversation};
