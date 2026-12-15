@@ -8,7 +8,7 @@ const twilio = require('twilio');
 const WebSocket = require('ws');
 const { prepareSpeech } = require('../personal-call-audio');
 const { createConversation, silenceCheck } = require('./conversation');
-const { classifyAnswer } = require('../daisy-email/classify-answer');
+const { classifyAnswer } = require('./classify-answer');
 const { runPractice } = require('./practice');
 const { createGoodbyePlayback } = require('../goodbye-playback');
 const { authorizeLiveOutbound } = require('../outbound-dispatch-gate');
@@ -60,6 +60,7 @@ const english = {
   closing:"Anything else you'd like me to share with Doug before I let you go?",
   goodbye:"Thanks, I'll let Doug know. Bye!",
   tell:"What would you like me to tell Doug?",
+  clarify:"Did you want to leave Doug a message?",
   silence:"Are you still there?",
   acknowledged:"I'll pass that along to Doug.",
 };
@@ -68,6 +69,7 @@ const spanish = {
   closing:"¿Quieres que le diga algo más a Doug antes de despedirnos?",
   goodbye:"¡Gracias, se lo diré a Doug. Adiós!",
   tell:"¿Qué quieres que le diga a Doug?",
+  clarify:"¿Quieres dejarle un mensaje a Doug?",
   silence:"¿Sigues ahí?",
   acknowledged:"Se lo diré a Doug.",
 };
@@ -241,7 +243,7 @@ sockets.on('connection',socket=>{
       voicedTurn=source.turn;replyTiming.push({turn:source.turn,speech_stop_to_first_audio_ms:at-source.at});
     }
     for(const clip of clips)viaTwilio({event:'media',media:{payload:clip.audio}});
-    log('daisy',clips.map(x=>x.line).join(' '));
+    for(const clip of clips)log('daisy',clip.line);
     activeMark='personal-playback-'+(++markCounter);
     if(entries.includes('message'))messageMark=activeMark;
     viaTwilio({event:'mark',mark:{name:activeMark}});

@@ -4,7 +4,7 @@ const {silenceCheck,SILENCE_MS}=require('../daisy-email/conversation');
 
 function createConversation({interpret,say,finish,note,confirmMessage,listen=()=>true}){
   let stage='closing', clarified=false;
-  const prompt=()=>stage==='message'?'tell':'closing';
+  const prompt=()=>stage==='message'?'tell':'clarify';
   function end(reason,source,confirmation){
     stage='done';
     finish(reason,source,confirmation);
