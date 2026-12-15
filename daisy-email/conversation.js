@@ -3,9 +3,9 @@
 const SILENCE_MS=6000;
 const RECEIPT_SILENCE_MS=20000;
 const ENDS_WITH_ADDRESS=/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i;
-function createConversation({address,lines,interpret,say,send,receipt,note,finish,confirmMessage=async()=>null,listen=()=>true}){
-  let stage='confirm', question='question', clarified=false;
-  const briefQuestion=()=>stage==='confirm'||stage==='readback'?'confirmSimple':stage==='receipt'?'receipt':question;
+function createConversation({address,lines,interpret,say,send,receipt,note,finish,confirmMessage=async()=>null,prepareReadback,readbackPlayed,listen=()=>true}){
+  let stage='confirm', question='question', clarified=false, corrected, readback;
+  const briefQuestion=()=>stage==='readback'?readback:stage==='confirm'?'confirmSimple':stage==='receipt'?'receipt':question;
   function close(clip,source){
     stage='closing';question='closing';clarified=false;
     say([clip],source);
@@ -31,14 +31,19 @@ function createConversation({address,lines,interpret,say,send,receipt,note,finis
     if(decision.noise)return {ignored:true};
     if(decision.terminate){stage='done';finish('Caller ended the conversation',source);return decision;}
     if(decision.checking_connection){say([briefQuestion()],source);return decision;}
-    if(stage==='readback' && decision.address===address){say(['confirmSimple'],source);return decision;}
     const supplied=String(decision.address||'').toLowerCase().trim();
     if((stage==='confirm'||stage==='readback'||stage==='address')&&ENDS_WITH_ADDRESS.test(supplied)){
       clarified=false;
-      if(supplied!==address){
-        note('Caller provided a different email address. The welcome email was not sent.');
+      try{
+        readback=await prepareReadback(supplied);
+        if(!listen())return {ignored:true};
+        corrected=supplied;
+        stage='readback';question='question';
+        say([readback],source);
+      }catch{
+        note('Could not prepare or authorize the corrected email address.');
         close('mismatch',source);
-      }else{stage='readback';question='question';say(['readback'],source);}
+      }
       return decision;
     }
     if(decision.answer==='OTHER-QUESTION'){
@@ -55,13 +60,16 @@ function createConversation({address,lines,interpret,say,send,receipt,note,finis
     }
     if(stage==='confirm'||stage==='readback'){
       if(decision.answer==='YES'){
+        const playedAt=stage==='readback'?readbackPlayed(readback):undefined;
+        if(stage==='readback'&&(!playedAt||playedAt>(source?.at||Date.now()))){unclear(source);return decision;}
+        const confirmation=corrected&&corrected!==address?{played_at:playedAt,confirmed_at:Date.now()}:undefined;
         stage='sending';question='working';clarified=false;say(['working'],source);
-        try{await send();if(listen()){stage='receipt';question='receipt';say(['sent'],source);}}
+        try{await send(corrected||address,confirmation);if(listen()){stage='receipt';question='receipt';say(['sent'],source);}}
         catch{if(listen())close('failed',source);}
         return decision;
       }
       if(decision.answer==='NO'){
-        stage='address';question='requestAddress';clarified=false;say(['requestAddress'],source);return decision;
+        corrected=undefined;readback=undefined;stage='address';question='requestAddress';clarified=false;say(['requestAddress'],source);return decision;
       }
     }
     if(stage==='receipt'){

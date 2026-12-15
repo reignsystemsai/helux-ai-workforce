@@ -17,8 +17,8 @@ const cases=[
   ['Receipt correction',['Yes','I said yes, it arrived','No'],normal,true,1],
   ['No receipt',['Yes','No, it hasn’t arrived','No'],['working','sent','notReceived','goodbye','hangup'],false,1],
   ['Address rejected then clear opt-out',['No, wrong address','Goodbye'],['requestAddress','goodbye','hangup'],false,0],
-  ['Wrong address supplied directly',['No, use other@example.test instead','No'],['mismatch','goodbye','hangup'],false,0],
-  ['Wrong address after correction request',['No','other@example.test','No'],['requestAddress','mismatch','goodbye','hangup'],false,0],
+  ['Corrected address read back and explicitly accepted',['No, use other@example.test instead','Yes','It came','No'],['readback',...normal],true,1,false,'other@example.test'],
+  ['Corrected address declined after readback',['No','other@example.test','No','Goodbye'],['requestAddress','readback','requestAddress','goodbye','hangup'],false,0],
   ['Noise fragment Brett',['Brett','Yes','It came','No'],normal,true,1],
   ['Noise fragment Homeworking',['Yes','Homeworking','Got it','No'],normal,true,1],
   ['Hello during address check',['Hello?','Yes','Got it','No'],['confirmSimple',...normal],true,1],
@@ -30,16 +30,18 @@ const cases=[
 ];
 
 async function runPractice(interpret){
-  async function run([name,utterances,expected,receivedExpected,sendsExpected,needsNote]){
+  async function run([name,utterances,expected,receivedExpected,sendsExpected,needsNote,correctedExpected]){
     const actions=[],notes=[];
-    let mark, timer, waited, premature=false, sent=0, received=false;
+    let mark, timer, waited, premature=false, sent=0, received=false, correctedSent, readbackAt;
     const goodbye=createGoodbyePlayback({
       sendMark:value=>{mark=value;},onPlayed:()=>actions.push('hangup'),
       setTimer:(fn,ms)=>{timer=fn;waited=ms;return 1;},clearTimer:()=>{},now:()=>1,
     });
     const silence=silenceCheck({speak:()=>actions.push('silence'),setTimer:(fn,ms)=>{timer=fn;waited=ms;return 2;},clearTimer:()=>{}});
     const call=createConversation({address,lines:prompt,interpret,
-      say:clips=>actions.push(...clips),send:async()=>{sent++;},receipt:value=>{received=value;},note:text=>notes.push(text),
+      prepareReadback:async()=> 'readback',readbackPlayed:()=>readbackAt,
+      say:clips=>{actions.push(...clips);if(clips.includes('readback'))readbackAt=Date.now();},
+      send:async(to,confirmation)=>{sent++;if(confirmation?.played_at&&confirmation?.confirmed_at)correctedSent=to;},receipt:value=>{received=value;},note:text=>notes.push(text),
       finish:()=>{
         actions.push('goodbye');goodbye.begin(1);goodbye.audio();goodbye.complete('completed');
         if(actions.includes('hangup')||!mark||goodbye.acknowledge('unrelated-mark'))premature=true;
@@ -53,7 +55,7 @@ async function runPractice(interpret){
           const before=actions.length;const delay=call.stage()==='receipt'?20000:6000;silence.arm(delay);if(actions.length!==before||waited!==delay)premature=true;timer();
         }else{await call.heard(text);}
       }
-      const pass=!premature&&sent===sendsExpected&&received===receivedExpected&&(!needsNote||notes.length>0)&&
+      const pass=!premature&&correctedSent===correctedExpected&&sent===sendsExpected&&received===receivedExpected&&(!needsNote||notes.length>0)&&
         JSON.stringify(actions)===JSON.stringify(expected);
       return {name,pass,actions,...(!pass?{expected,received,sent,notes,premature}:{})};
     }catch(error){return {name,pass:false,error:error.message};}
