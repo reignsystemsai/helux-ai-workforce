@@ -19,6 +19,8 @@ const auth = process.env.TWILIO_AUTH_TOKEN;
 const sender = process.env.TWILIO_FROM_NUMBER;
 const model = process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime';
 const vaultItem = 'dpa-welcome';
+const speechSilenceMs = 550;
+const responseFallbackMs = 420;
 const functions = 'https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const addressPattern = /^[^\s@]+@[^\s@]+\.[a-z]+$/i;
@@ -81,7 +83,7 @@ function prepareAudioFor(address) {
 
 app.use(express.json({limit:'64kb'}),express.urlencoded({extended:false,limit:'32kb'}));
 app.get('/build',(_req,res)=>res.json({section:'Daisy Email Calls',trigger:'EMAIL',skill:skill.split('\n')[0],revision:process.env.RENDER_GIT_COMMIT||null,
-  isolated_calls_table:'daisy_email_calls',dead_air_fallback_ms:750,end_of_speech_ms:550}));
+  isolated_calls_table:'daisy_email_calls',dead_air_fallback_ms:responseFallbackMs,end_of_speech_ms:speechSilenceMs}));
 app.get('/health',async(_req,res)=>{
   if(!base||!key||!apiKey||!auth||!account||!sender)return res.sendStatus(503);
   try{await storage();res.sendStatus(200);}catch{res.sendStatus(503);}
@@ -310,7 +312,7 @@ sockets.on('connection',socket=>{
     ai.on('open',()=>viaAI({type:'session.update',session:{type:'realtime',model,output_modalities:['audio'],
       audio:{input:{format:{type:'audio/pcmu'},noise_reduction:{type:'near_field'},
         transcription:{model:'gpt-4o-transcribe',language:'en'},
-        turn_detection:{type:'server_vad',threshold:.65,prefix_padding_ms:300,silence_duration_ms:550,create_response:false,interrupt_response:false}}}}}));
+        turn_detection:{type:'server_vad',threshold:.65,prefix_padding_ms:300,silence_duration_ms:speechSilenceMs,create_response:false,interrupt_response:false}}}}}));
     ai.on('message',raw=>{
       try{
         const event=JSON.parse(raw);
@@ -322,7 +324,7 @@ sockets.on('connection',socket=>{
         }
         if(event.type==='input_audio_buffer.speech_stopped'&&!finishing){
           callerSpeaking=false;lastStop={turn:++turn,at:Date.now()};const stopped=lastStop;
-          clearTimeout(deadline);deadline=setTimeout(()=>{if(!closed&&!finishing)tell(['here'],stopped);},750);
+          clearTimeout(deadline);deadline=setTimeout(()=>{if(!closed&&!finishing)tell(['here'],stopped);},responseFallbackMs);
           if(queuedReply){const next=queuedReply;queuedReply=null;tell(next.entries,next.source);}
           idleTimer();
         }
