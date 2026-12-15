@@ -54,6 +54,14 @@ Only use it to advance the owner's requested workflow. Never enable optional con
 Use ask_owner for information you cannot obtain from the owner task, prior owner replies,
 or the page. Group known missing required fields in one concise English text. Never invent
 application answers or ask for a password, one-time code, or payment card over SMS.
+For the DPA Help Center eligibility wizard, known required fields across steps are
+Florida or Georgia, first-time buyer status, city and ZIP, first and last name,
+email and phone. The full eligibility path also has estimated credit score, estimated
+annual household income, two-year employment history and tax-filing history. If those
+questions may apply, ask for the missing values together before starting form entry.
+The repeat-buyer contact form, where offered, stops after contact details. Only apply
+this guidance when the owner requested the DPA eligibility form, and use the live
+controls to choose the correct path. Do not copy the page's slider defaults as answers.
 If you need one of these or the action is unsupported, use owner_review. Use complete
 for a finished read or draft only. Where required application inputs are left prefilled
 on the page, ask the owner to confirm them before using them.`;
