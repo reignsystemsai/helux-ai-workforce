@@ -6,8 +6,8 @@ const { createHmac, randomUUID, timingSafeEqual } = require('node:crypto');
 const { Pool } = require('pg');
 const twilio = require('twilio');
 const WebSocket = require('ws');
-const { prepareSpeech } = require('../personal-call-audio');
-const { createConversation, silenceCheck, SILENCE_MS } = require('./conversation');
+const { prepareSpeech, spellEmail } = require('../personal-call-audio');
+const { createConversation, silenceCheck, SILENCE_MS, RECEIPT_SILENCE_MS } = require('./conversation');
 const { classifyAnswer } = require('./classify-answer');
 const { runPractice } = require('./practice');
 const { createGoodbyePlayback } = require('../goodbye-playback');
@@ -23,6 +23,8 @@ const sender = process.env.TWILIO_FROM_NUMBER;
 const model = process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime';
 const vaultItem = 'dpa-welcome';
 const speechSilenceMs = 550;
+const greetingDelayMs = 1500;
+const speech = { key:apiKey, voice:process.env.OPENAI_VOICE || 'marin', language:'English' };
 const functions = 'https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const addressPattern = /^[^\s@]+@[^\s@]+\.[a-z]+$/i;
@@ -64,22 +66,22 @@ const fixed = {
   mismatch:"I'll check with Doug before sending to a different address. " + closing,
   failed:"I couldn't confirm the email was sent. " + closing,
   working:"I'm sending it now.",
-  notReceived:"I’ll let Doug know it hasn’t arrived yet. " + closing,
+  notReceived:"It can take a minute — please check your spam folder too. I'll let Doug know so he can resend. " + closing,
   receipt:"Did the email come through?",
-  acknowledged:"I'll pass that along to Doug. " + closing,
+  acknowledged:"I'll pass that along to Doug.",
   tell:"What would you like me to tell Doug?",
 };
 function prepareAudioFor(address) {
   const question = "I have your email as " + address + ". Is that correct?";
   const lines = { ...fixed, question, confirmSimple:"Just to confirm, is " + address + " right?", opening:"Hi! This is Daisy, Doug's digital assistant. Doug asked me to send you our welcome email. " + question };
-  const speech = { key:apiKey, voice:process.env.OPENAI_VOICE || 'marin', language:'English' };
+  lines.readback='I have '+spellEmail(address)+'. Is that correct?';
   return Promise.all(Object.entries(lines).map(async ([name,line]) => [name,{line,audio:await prepareSpeech(line,speech)}]))
     .then(Object.fromEntries);
 }
 
 app.use(express.json({limit:'64kb'}),express.urlencoded({extended:false,limit:'32kb'}));
 app.get('/build',(_req,res)=>res.json({section:'Daisy Email Calls',trigger:'EMAIL',skill:skill.split('\n')[0],revision:process.env.RENDER_GIT_COMMIT||null,
-  isolated_calls_table:'daisy_email_calls',silence_prompt_ms:SILENCE_MS,semantic_classification:true,end_of_speech_ms:speechSilenceMs}));
+  isolated_calls_table:'daisy_email_calls',silence_prompt_ms:SILENCE_MS,semantic_classification:true,end_of_speech_ms:speechSilenceMs,greeting_delay_ms:greetingDelayMs,receipt_silence_ms:RECEIPT_SILENCE_MS}));
 app.get('/health',async(_req,res)=>{
   if(!base||!key||!apiKey||!auth||!account||!sender)return res.sendStatus(503);
   try{await storage();res.sendStatus(200);}catch{res.sendStatus(503);}
@@ -163,9 +165,9 @@ async function report(id){
     if(!row?.sid||row.synced||!terminal.has(row.state)||live.has(id))return;
     const email=row.result.personal_vault_email;
     const notes=Array.isArray(row.result.messages_for_doug)?row.result.messages_for_doug.slice(0,4):[];
-    const bullets=[...notes];
-    if(email?.id)bullets.push('📧 Sent: DPA Help Center welcome email → '+row.payload.email.address+'. Received: '+(email.received?'YES':'NO')+'.');
-    else bullets.push('DPA Help Center welcome email was not sent.');
+    const bullets=['Message delivered: '+(row.result.first_audio_to_stream_at?'DPA Help Center welcome email offer.':'No.'),'What they said: '+(notes.join(' ')||'No message for Doug.')];
+    if(email?.id)bullets.push('Sent: DPA Help Center welcome email → '+email.address+'. Received: '+(email.received?'YES':'NO')+'.');
+    else bullets.push('Sent: None. Received: NO.');
     const body=JSON.stringify({action_id:row.id,call_sid:row.sid,status:row.state,transcript:row.transcript,
       result:{...row.result,summary_source:'daisy_email_call',summary_bullets:bullets,summary:bullets.join(' ')},provider_updated_at:row.updated_at});
     const stamp=String(Date.now());
@@ -201,13 +203,13 @@ setInterval(async()=>{
 sockets.on('connection',socket=>{
   let row, streamSid, ai, conversation, sessionReady=false, activeMark=null;
   let turn=0, markCounter=0, lastStop=null, voicedTurn=null, firstAudio=null, closed=false, finishing=false;
-  let readinessTimer, idle, hangupSafety, queuedReply, callerSpeaking=false;
+  let greetingTimer, readinessTimer, idle, hangupSafety, queuedReply, callerSpeaking=false;
   let answerQueue=Promise.resolve(), processing=0;
   const speechTurns=new Map();
   const transcript=[], replyTiming=[], notes=[], buffered=[];
   let emailResult=null, resultWrites=Promise.resolve();
   const silence=silenceCheck({speak:()=>{if(!callerSpeaking&&!processing&&!activeMark)tell(['silence']);}});
-  function armSilence(){if(!closed&&!finishing&&!callerSpeaking&&!activeMark&&!processing)silence.arm();}
+  function armSilence(){if(firstAudio&&!closed&&!finishing&&!callerSpeaking&&!activeMark&&!processing)silence.arm(conversation.stage()==='receipt'?RECEIPT_SILENCE_MS:SILENCE_MS);}
   const write=patch=>{
     if(!row)return;
     resultWrites=resultWrites.then(()=>pool.query('update daisy_email_calls set transcript=$2,result=result||$3,updated_at=now() where id=$1',
@@ -242,15 +244,15 @@ sockets.on('connection',socket=>{
     if(callerSpeaking){queuedReply={entries,source};return;}
     play(entries,source);
   }
-  function finish(reason,source){
+  function finish(reason,source,confirmation){
     if(finishing||closed)return;
-    finishing=true;silence.cancel();clearTimeout(idle);
+    finishing=true;silence.cancel();clearTimeout(idle);clearTimeout(greetingTimer);
     if(activeMark)viaTwilio({event:'clear'});
     activeMark=null;
     write({normal_end_requested:true,outcome:'completed',ending:reason,messages_for_doug:notes,personal_vault_email:emailResult,
       stopped_reply_timing:replyTiming});
     goodbye.begin(++markCounter);
-    play(['goodbye'],source);
+    play(confirmation?[confirmation,'goodbye']:['goodbye'],source);
     goodbye.audio();
     goodbye.complete('completed');
   }
@@ -266,7 +268,7 @@ sockets.on('connection',socket=>{
   }
   function queueAnswer(event){
     const text=String(event.transcript||'').trim();
-    if(!text){armSilence();return;}
+    if(!text||!firstAudio){armSilence();return;}
     const source=speechTurns.get(event.item_id)||lastStop;
     speechTurns.delete(event.item_id);
     processing++;silence.cancel();
@@ -291,11 +293,12 @@ sockets.on('connection',socket=>{
         if(event.type==='session.updated'){clearTimeout(readinessTimer);sessionReady=true;for(const payload of buffered.splice(0))viaAI({type:'input_audio_buffer.append',audio:payload});}
         if(event.type==='input_audio_buffer.speech_started'&&!finishing){
           callerSpeaking=true;silence.cancel();
+          if(activeMark){viaTwilio({event:'clear'});activeMark=null;}
         }
         if(event.type==='input_audio_buffer.speech_stopped'&&!finishing){
           callerSpeaking=false;lastStop={turn:++turn,at:Date.now()};
           if(event.item_id)speechTurns.set(event.item_id,lastStop);
-          if(queuedReply){const next=queuedReply;queuedReply=null;tell(next.entries,next.source);}
+          queuedReply=null;
           armSilence();
         }
         if(event.type==='conversation.item.input_audio_transcription.completed')queueAnswer(event);
@@ -318,11 +321,18 @@ sockets.on('connection',socket=>{
         const lines=Object.fromEntries(Object.entries(row.audio).map(([name,clip])=>[name,clip.line]));
         conversation=createConversation({address:row.payload.email.address,lines,
           interpret:input=>classifyAnswer({...input,apiKey}),
-          say:tell,send:sendWelcome,finish,listen:()=>!closed&&!finishing,
+          say:tell,send:sendWelcome,finish,
+          confirmMessage:async(_text,decision)=>{
+            if(!decision.short_message)return row.audio.acknowledged;
+            const line='Got it, '+decision.short_message+'.';
+            return {line,audio:await prepareSpeech(line,speech)};
+          },listen:()=>!closed&&!finishing,
           receipt:value=>{if(emailResult){emailResult={...emailResult,received:value};write({personal_vault_email:emailResult});}},
           note:value=>notes.push(value),
         });
-        play(['opening']);idleTimer();connectAudio();
+        connectAudio();
+        const answeredAt=Date.parse(row.result.answer_webhook_at)||Date.now();
+        greetingTimer=setTimeout(()=>{if(!finishing&&!closed){play(['opening']);idleTimer();}},Math.max(0,greetingDelayMs-(Date.now()-answeredAt)));
       }else if(event.event==='media'&&row&&!finishing){
         if(sessionReady)viaAI({type:'input_audio_buffer.append',audio:event.media.payload});
         else if(buffered.length<300)buffered.push(event.media.payload);
@@ -335,7 +345,7 @@ sockets.on('connection',socket=>{
     }catch{socket.close(1008);}
   });
   socket.on('close',async()=>{
-    closed=true;silence.cancel();clearTimeout(idle);clearTimeout(hangupSafety);clearTimeout(readinessTimer);
+    closed=true;silence.cancel();clearTimeout(idle);clearTimeout(hangupSafety);clearTimeout(readinessTimer);clearTimeout(greetingTimer);
     goodbye.invalidate();ai?.close();
     if(!row)return;
     await answerQueue;

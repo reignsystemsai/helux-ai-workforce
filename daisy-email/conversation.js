@@ -1,8 +1,9 @@
 'use strict';
 
 const SILENCE_MS=6000;
+const RECEIPT_SILENCE_MS=20000;
 const ENDS_WITH_ADDRESS=/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i;
-function createConversation({address,lines,interpret,say,send,receipt,note,finish,listen=()=>true}){
+function createConversation({address,lines,interpret,say,send,receipt,note,finish,confirmMessage=async()=>null,listen=()=>true}){
   let stage='confirm', question='question', clarified=false;
   const briefQuestion=()=>stage==='confirm'||stage==='readback'?'confirmSimple':stage==='receipt'?'receipt':question;
   function close(clip,source){
@@ -19,19 +20,25 @@ function createConversation({address,lines,interpret,say,send,receipt,note,finis
     const text=String(value||'').trim();
     if(!text||stage==='done'||!listen())return {ignored:true};
     const previous=stage;
+    if(stage==='sending')return {ignored:true};
+    const pendingDecision=interpret({stage,question:lines[question],text});
+    const pendingConfirmation=['closing','message'].includes(stage)
+      ? pendingDecision.then(decision=>decision.message_for_doug ? confirmMessage(text,decision) : null).catch(()=>null)
+      : Promise.resolve(null);
     let decision;
-    try{decision=await interpret({stage,question:lines[question],text});}catch{return {ignored:true};}
+    try{decision=await pendingDecision;}catch{unclear(source);return {ignored:false};}
     if(!listen()||stage!==previous)return {ignored:true};
     if(decision.noise)return {ignored:true};
     if(decision.terminate){stage='done';finish('Caller ended the conversation',source);return decision;}
     if(decision.checking_connection){say([briefQuestion()],source);return decision;}
+    if(stage==='readback' && decision.address===address){say(['confirmSimple'],source);return decision;}
     const supplied=String(decision.address||'').toLowerCase().trim();
     if((stage==='confirm'||stage==='readback'||stage==='address')&&ENDS_WITH_ADDRESS.test(supplied)){
       clarified=false;
       if(supplied!==address){
         note('Caller provided a different email address. The welcome email was not sent.');
         close('mismatch',source);
-      }else{stage='readback';question='question';say(['confirmSimple'],source);}
+      }else{stage='readback';question='question';say(['readback'],source);}
       return decision;
     }
     if(decision.answer==='OTHER-QUESTION'){
@@ -41,8 +48,9 @@ function createConversation({address,lines,interpret,say,send,receipt,note,finis
     if(stage==='sending')return decision;
     if((stage==='closing'||stage==='message')&&decision.message_for_doug){
       note(text);
-      if(stage==='message'){stage='done';finish('Message recorded',source);}
-      else{stage='done';finish('Additional message recorded',source);}
+      stage='done';
+      const confirmation=await pendingConfirmation;
+      if(listen())finish('Message recorded',source,confirmation);
       return decision;
     }
     if(stage==='confirm'||stage==='readback'){
@@ -72,6 +80,6 @@ function createConversation({address,lines,interpret,say,send,receipt,note,finis
 function silenceCheck({speak,setTimer=setTimeout,clearTimer=clearTimeout}){
   let timer;
   function cancel(){if(timer!==undefined)clearTimer(timer);timer=undefined;}
-  return {cancel,arm(){cancel();timer=setTimer(()=>{timer=undefined;speak();},SILENCE_MS);}};
+  return {cancel,arm(delay=SILENCE_MS){cancel();timer=setTimer(()=>{timer=undefined;speak();},delay);}};
 }
-module.exports={createConversation,silenceCheck,SILENCE_MS};
+module.exports={createConversation,silenceCheck,SILENCE_MS,RECEIPT_SILENCE_MS};
