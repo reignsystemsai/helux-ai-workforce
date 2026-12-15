@@ -1,0 +1,58 @@
+services:
+  - type: web
+    name: daisy-text-calls
+    runtime: node
+    region: virginia
+    plan: free
+    branch: build/daisy-text-calls
+    buildCommand: npm install
+    startCommand: node daisy-text/server.js
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: DATABASE_URL
+        fromService:
+          name: helux-ai-workforce
+          type: web
+          envVarKey: DATABASE_URL
+      - key: HELUX_API_KEY
+        fromService:
+          name: helux-ai-workforce
+          type: web
+          envVarKey: HELUX_API_KEY
+      - key: OPENAI_API_KEY
+        fromService:
+          name: helux-ai-workforce
+          type: web
+          envVarKey: OPENAI_API_KEY
+      - key: OPENAI_VOICE
+        fromService:
+          name: helux-ai-workforce
+          type: web
+          envVarKey: OPENAI_VOICE
+      - key: OPENAI_REALTIME_MODEL
+        fromService:
+          name: helux-ai-workforce
+          type: web
+          envVarKey: OPENAI_REALTIME_MODEL
+      - key: TWILIO_ACCOUNT_SID
+        fromService:
+          name: helux-ai-workforce
+          type: web
+          envVarKey: TWILIO_ACCOUNT_SID
+      - key: TWILIO_AUTH_TOKEN
+        fromService:
+          name: helux-ai-workforce
+          type: web
+          envVarKey: TWILIO_AUTH_TOKEN
+      - key: TWILIO_FROM_NUMBER
+        fromService:
+          name: helux-ai-workforce
+          type: web
+          envVarKey: TWILIO_FROM_NUMBER
+      - key: DAISY_TEXT_ENABLED
+        value: "false"
+      - key: DAISY_TEXT_OWNER_SMOKE_ONLY
+        value: "true"
+      - key: DAISY_TEXT_PRACTICE_ENABLED
+        value: "true"
