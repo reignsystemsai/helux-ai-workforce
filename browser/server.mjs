@@ -2,6 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { BrowserError, createPage, proofUrl, startBrowser } from "./browser.mjs";
 import { createControlledAgent, operate, required, runAgent } from "./agent.mjs";
+import { checkpointCodec, checkpointLimit } from "./checkpoint.mjs";
 
 const identities = ["helix", "reign", "millie"];
 const digest = value => createHash("sha256").update(value).digest();
@@ -24,7 +25,7 @@ function reply(response, status, data) {
   response.end(JSON.stringify(data));
 }
 
-async function body(request) {
+async function body(request, limit = 16_384) {
   if (request.headers["content-type"]?.split(";")[0] !== "application/json") {
     throw new BrowserError("Send application/json.", 415);
   }
@@ -32,7 +33,7 @@ async function body(request) {
   let length = 0;
   for await (const chunk of request) {
     length += chunk.length;
-    if (length > 16_384) throw new BrowserError("Request exceeded the size limit.", 413);
+    if (length > limit) throw new BrowserError("Request exceeded the size limit.", 413);
     chunks.push(chunk);
   }
   try {
@@ -81,61 +82,99 @@ const controlledRoute = "/v1/helix/jobs";
 const controlKey = process.env.BROWSER_CONTROL_KEY;
 const recentResults = new Map();
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const waitingTime = 30 * 60_000;
+const bootId = randomUUID();
+const codec = controlKey ? checkpointCodec(controlKey) : null;
+const permitUrl = "https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/browser-submission-permit";
+const pauses = new Set(["question", "approval", "continue"]);
+
+async function submissionPermit(input, action, result) {
+  const response = await fetch(permitUrl, {
+    method: "POST",
+    redirect: "error",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action, jobId: input.jobId, stepId: input.stepId, lease: input.lease, result }),
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!response.ok) throw new BrowserError("The durable approval check was unavailable.", 503);
+  return response.json();
+}
+
+async function approvedSubmission(input, page) {
+  const { jobId, stepId } = input;
+  const permit = await submissionPermit(input, "claim");
+  if (permit.status === "recorded") return permit.result;
+  if (permit.status !== "allowed") {
+    return {
+      status: "blocked",
+      result: permit.status === "used"
+        ? "The submission was already attempted. Check PrepHub before retrying."
+        : "The approved submission lease could not be verified. No new submission was sent.",
+    };
+  }
+  console.log(JSON.stringify({ event: "browser_submission_approved", jobId, stepId, bootId }));
+  let result;
+  try {
+    result = await page.submit();
+  } catch {
+    result = { status: "blocked", result: "Submission outcome is unknown. Check PrepHub before retrying." };
+  }
+  console.log(JSON.stringify({ event: "browser_submission_result", jobId, stepId, status: result.status, bootId }));
+  const recorded = await submissionPermit(input, "record", result);
+  if (recorded.status !== "recorded") {
+    throw new BrowserError("The durable submission receipt was unavailable.", 503);
+  }
+  return result;
+}
 
 async function controlledJob(input) {
   const { jobId, stepId, action } = input;
-  if (!uuid.test(jobId ?? "") || !uuid.test(stepId ?? "") ||
+  if (!uuid.test(jobId ?? "") || !uuid.test(stepId ?? "") || !uuid.test(input.lease ?? "") ||
       !["start", "answer", "next", "approve", "cancel"].includes(action)) {
     throw new BrowserError("Invalid browser job step.");
   }
+  if (action === "cancel") return { status: "cancelled", result: "Browser job cancelled." };
   const cacheKey = jobId + ":" + stepId;
   const cached = recentResults.get(cacheKey);
   if (cached) return cached.result;
 
-  let session = active;
-  if (action === "start") {
-    const goal = required(input.goal, "a browser goal", 2400);
-    session = await reserve("helix", true);
-    session.jobId = jobId;
-    session.advance = createControlledAgent(session.page, goal, { proof: input.proof === true });
-  } else {
-    if (session?.jobId !== jobId) throw new BrowserError("The browser session expired or restarted.", 410);
-    if (session.busy) throw new BrowserError("Browser step is already running.", 429);
-    const expected = { answer: "question", next: "continue", approve: "approval" };
-    if (action !== "cancel" && session.status !== expected[action]) {
-      throw new BrowserError("This browser step is out of order.", 409);
-    }
-  }
+  const goal = required(input.goal, "a browser goal", 2400);
+  const saved = action === "start" ? undefined : codec.open(jobId, input.checkpoint);
+  const expected = { answer: "question", next: "continue", approve: "approval" };
+  if (saved && saved.status !== expected[action]) throw new BrowserError("Browser checkpoint is out of order.", 410);
 
-  session.busy = true;
-  let result;
+  const session = await reserve("helix", true);
+  session.jobId = jobId;
   try {
-    if (action === "cancel") {
-      result = { status: "cancelled", result: "Browser job cancelled." };
-    } else if (action === "approve") {
-      console.log(JSON.stringify({ event: "browser_submission_approved", jobId, stepId }));
+    let data;
+    if (saved) {
       try {
-        result = await session.page.submit();
-      } catch {
-        result = { status: "blocked", result: "Submission outcome is unknown. Check PrepHub before retrying." };
+        data = await session.page.restore(saved.page);
+      } catch (error) {
+        if (error instanceof BrowserError && error.status === 410) throw error;
+        throw new BrowserError("The browser could not reconstruct its paused draft.", 410);
       }
-      console.log(JSON.stringify({ event: "browser_submission_result", jobId, stepId, status: result.status }));
-    } else {
-      result = await session.advance(input);
+      console.log(JSON.stringify({
+        event: "browser_checkpoint_restored", jobId, stepId, action, bootId,
+        previousBootId: saved.bootId, afterRestart: saved.bootId !== bootId,
+      }));
     }
-    session.status = result.status;
-    recentResults.set(cacheKey, { result, expires: Date.now() + waitingTime });
-    if (["question", "approval", "continue"].includes(result.status)) {
-      session.expires = Date.now() + waitingTime;
-      session.busy = false;
+
+    let result;
+    if (action === "approve") {
+      result = await approvedSubmission(input, session.page);
     } else {
-      await release(session);
+      const advance = createControlledAgent(session.page, goal, { proof: input.proof === true, saved: saved?.agent, data });
+      result = await advance(input);
+      if (pauses.has(result.status)) {
+        result.checkpoint = codec.seal(jobId, {
+          version: 1, status: result.status, bootId, page: session.page.checkpoint(), agent: advance.checkpoint(),
+        });
+      }
     }
+    recentResults.set(cacheKey, { result, expires: Date.now() + 180_000 });
     return result;
-  } catch (error) {
+  } finally {
     await release(session);
-    throw error;
   }
 }
 
@@ -154,17 +193,16 @@ const server = createServer(async (request, response) => {
     }
     if (stopping || !ready) throw new BrowserError("Browser is starting or stopping.", 503);
     if (request.method !== "POST") throw new BrowserError("Use POST.", 405);
-    const input = await body(request);
-
     if (request.url === controlledRoute) {
       if (agent !== "helix" || !controlKey || controlKey.length < 32 ||
           !timingSafeEqual(digest(request.headers["x-browser-control-key"] ?? ""), digest(controlKey))) {
         throw new BrowserError("Unauthorized.", 401);
       }
-      reply(response, 200, await controlledJob(input));
+      reply(response, 200, await controlledJob(await body(request, checkpointLimit + 8_000)));
       return;
     }
 
+    const input = await body(request);
     if (request.url === "/v1/jobs") {
       const goal = required(input.goal, "a browser goal", 2400);
       const session = await reserve(agent);
@@ -235,7 +273,7 @@ server.listen(Number(process.env.PORT || 10000), "0.0.0.0", async () => {
       }
     }
     ready = true;
-    console.log(JSON.stringify({ event: "browser_ready" }));
+    console.log(JSON.stringify({ event: "browser_ready", bootId }));
   } catch (error) {
     console.error("Chromium startup failed:", error.message);
     server.close(() => { process.exitCode = 1; });

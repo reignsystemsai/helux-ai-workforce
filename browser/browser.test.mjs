@@ -88,3 +88,33 @@ test("the model loop pauses for a reply and never calls submit", async () => {
   assert.equal((await advance({ answer: "Miami" })).status, "approval");
   await assert.rejects(advance({ answer: "YES" }), /no longer waiting/);
 });
+
+test("encrypts a recovery checkpoint and binds it to one job", async () => {
+  const { checkpointCodec } = await import("./checkpoint.mjs");
+  const codec = checkpointCodec("a-long-test-key");
+  const state = { version: 1, status: "question", agent: { replies: ["private reply"] } };
+  const token = codec.seal("job-one", state);
+  assert.ok(!token.includes("private reply"));
+  assert.deepEqual(codec.open("job-one", token), state);
+  assert.throws(() => codec.open("job-two", token), /verified/);
+  const corrupted = (token[0] === "A" ? "B" : "A") + token.slice(1);
+  assert.throws(() => codec.open("job-one", corrupted), /verified/);
+});
+
+test("a fresh agent resumes an unanswered question without asking twice", async () => {
+  const { createControlledAgent } = await import("./agent.mjs");
+  const first = createControlledAgent({}, "Fill the form", { proof: true, decide: async () => ({
+    action: "ask_owner", target: "", text: "Which city?",
+  }) });
+  assert.equal((await first({})).status, "question");
+  const saved = structuredClone(first.checkpoint());
+  const second = createControlledAgent({}, "Fill the form", {
+    proof: true, saved, data: { url: proofUrl },
+    decide: async (_goal, _history, observation, _signal, replies) => {
+      assert.equal(observation.data.url, proofUrl);
+      assert.deepEqual(replies, ["Miami"]);
+      return { action: "ask_owner", target: "", text: "Which ZIP?" };
+    },
+  });
+  assert.equal((await second({ answer: "Miami" })).status, "blocked");
+});

@@ -141,15 +141,15 @@ export async function runAgent(page, goal, { readOnly = false } = {}) {
   return { status: "limit_reached", result: "Browser job reached its time or step limit." };
 }
 
-export function createControlledAgent(page, goal, { proof = false, decide = nextStep } = {}) {
-  const history = [];
-  const replies = [];
-  let observation;
-  let phase = "start";
-  let questions = 0;
-  let steps = 0;
+export function createControlledAgent(page, goal, { proof = false, decide = nextStep, saved, data } = {}) {
+  const history = saved?.history ?? [];
+  const replies = saved?.replies ?? [];
+  let observation = data ? { data } : undefined;
+  let phase = saved?.phase ?? "start";
+  let questions = saved?.questions ?? 0;
+  let steps = saved?.steps ?? 0;
 
-  return async function advance(input) {
+  async function advance(input) {
     if (phase === "question") {
       replies.push(required(input.answer, "an owner reply", 1200));
       phase = "running";
@@ -203,4 +203,6 @@ export function createControlledAgent(page, goal, { proof = false, decide = next
     phase = "finished";
     return { status: "blocked", result: "The browser reached its step limit." };
   };
+  advance.checkpoint = () => ({ phase, questions, steps, history: history.slice(-16), replies });
+  return advance;
 }

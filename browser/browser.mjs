@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { request } from "node:https";
 import { BlockList, isIP } from "node:net";
@@ -164,6 +165,7 @@ export async function createPage(browser, { interactive = false, load = loadDocu
     let pendingNavigation;
     let capture;
     let staged;
+    let journal = [];
     let assets = 0;
     await context.route(/.*/, async route => {
       const request = route.request();
@@ -220,8 +222,12 @@ export async function createPage(browser, { interactive = false, load = loadDocu
       await route.abort().catch(() => {});
     });
 
-    async function open(url) {
+    async function open(url, expectedDigest) {
       const loaded = await load(url);
+      const pageDigest = interactive ? createHash("sha256").update(loaded.body).digest("hex") : undefined;
+      if (expectedDigest && pageDigest !== expectedDigest) {
+        throw new BrowserError("The website changed while the job was paused. The draft needs review.", 410);
+      }
       staged = undefined;
       // Resolve relative links and assets as if the snapshot were at the source path.
       const snapshot = new URL(viewer);
@@ -235,6 +241,7 @@ export async function createPage(browser, { interactive = false, load = loadDocu
       } finally {
         pendingNavigation = undefined;
       }
+      if (interactive) journal = [{ action: "open", url: document.url.href, digest: pageDigest }];
       return { url: document.url.href, title: await page.title() };
     }
 
@@ -272,7 +279,7 @@ export async function createPage(browser, { interactive = false, load = loadDocu
       };
     }
 
-    return {
+    const tools = {
       open,
       read,
       async click(selector) {
@@ -290,15 +297,23 @@ export async function createPage(browser, { interactive = false, load = loadDocu
           element.matches("input[type=search], textarea[data-browser-draft]"));
         if (!allowed) throw new BrowserError("Only search fields and local draft fields can be edited.", 403);
         await field.fill(text);
+        if (interactive) journal.push({ action: "type", selector, text });
         return { edited: true };
       },
-      async interact(id, value) {
+      async interact(id, value, expectedIdentity) {
         if (!interactive || !document || !/^\d{1,2}$/.test(id) || staged) {
           throw new BrowserError("Choose a visible control from the latest page observation.");
         }
         const control = page.locator(`[data-helix-control="${id}"]`);
         if (!await control.isVisible() || !await control.isEnabled()) throw new BrowserError("Control is unavailable.");
-        const type = await control.evaluate(element => element.type);
+        const identity = await control.evaluate(element => [
+          element.tagName, element.type, element.id, element.name, element.getAttribute("aria-label"),
+          element.getAttribute("placeholder"), element.getAttribute("onclick"), element.innerText?.trim().slice(0, 150),
+        ]);
+        if (expectedIdentity && JSON.stringify(identity) !== JSON.stringify(expectedIdentity)) {
+          throw new BrowserError("A form field changed while the job was paused.", 410);
+        }
+        const type = identity[1];
         if (["password", "file", "hidden"].includes(type)) return { blocked: "This field requires manual entry." };
         let observed;
         const requested = new Promise(resolve => { observed = resolve; });
@@ -313,13 +328,40 @@ export async function createPage(browser, { interactive = false, load = loadDocu
             if (capture.attempts !== 1 || !capture.submission) {
               return { blocked: "This website action does not have a reviewed submission route." };
             }
-            staged = capture.submission;
+            staged = { ...capture.submission, source: document.url.href };
             return { approval: "Submit the DPA Help Center eligibility form to PrepHub. This may trigger a follow-up email." };
           }
-          return read();
+          const data = await read();
+          journal.push({ action: "interact", id, value, identity });
+          return data;
         } finally {
           capture = undefined;
         }
+      },
+      checkpoint() {
+        return staged ? { submission: staged } : { journal };
+      },
+      async restore(checkpoint) {
+        if (!interactive || !checkpoint) throw new BrowserError("Missing browser recovery state.", 410);
+        if (checkpoint.submission) {
+          const { source, method, body, headers } = checkpoint.submission;
+          staged = stageIntake(source, intakeUrl.href, method, body, headers);
+          if (!staged) throw new BrowserError("The approved request could not be restored.", 410);
+          staged.source = source;
+          return;
+        }
+        for (const step of checkpoint.journal) {
+          if (step.action === "open") await open(step.url, step.digest);
+          else if (step.action === "type") await tools.type(step.selector, step.text);
+          else if (step.action === "interact") {
+            await read();
+            const result = await tools.interact(step.id, step.value, step.identity);
+            if (result.blocked || result.approval) {
+              throw new BrowserError("A draft action changed while the job was paused.", 410);
+            }
+          }
+        }
+        return document ? read() : undefined;
       },
       async submit() {
         if (!interactive || !staged) throw new BrowserError("No browser submission is waiting.", 409);
@@ -345,6 +387,7 @@ export async function createPage(browser, { interactive = false, load = loadDocu
       },
       close: () => context.close(),
     };
+    return tools;
   } catch (error) {
     await context.close();
     throw error;
