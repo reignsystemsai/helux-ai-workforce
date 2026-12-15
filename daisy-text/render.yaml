@@ -51,7 +51,7 @@ services:
           type: web
           envVarKey: TWILIO_FROM_NUMBER
       - key: DAISY_TEXT_ENABLED
-        value: "false"
+        value: "true"
       - key: DAISY_TEXT_OWNER_SMOKE_ONLY
         value: "true"
       - key: DAISY_TEXT_PRACTICE_ENABLED
