@@ -12,8 +12,11 @@ const schema = {
   required: ["action", "target", "text"],
 };
 
-export async function operate(page, input) {
+export async function operate(page, input, { readOnly = false } = {}) {
   const { action, target, text } = input;
+  if (readOnly && action === "type") {
+    throw new BrowserError("Reign's research access is read-only.", 403);
+  }
   switch (action) {
     case "open":
       return page.open(required(target, "HTTPS URL", 2048));
@@ -66,7 +69,7 @@ If you need one of these or the action is unsupported, use owner_review. Use com
 for a finished read or draft only. Where required application inputs are left prefilled
 on the page, ask the owner to confirm them before using them.`;
 
-async function nextStep(goal, history, observation, signal, ownerReplies) {
+async function nextStep(goal, history, observation, signal, ownerReplies, readOnly = false) {
   const content = [{ type: "text", text: JSON.stringify({ goal, history, observation: observation?.data, ownerReplies }) }];
   if (observation?.image) {
     content.push({ type: "image_url", image_url: { url: observation.image, detail: "low" } });
@@ -80,7 +83,9 @@ async function nextStep(goal, history, observation, signal, ownerReplies) {
     },
     body: JSON.stringify({
       model: process.env.BROWSER_OPENAI_MODEL || "gpt-4.1-mini",
-      messages: [{ role: "developer", content: ownerReplies ? instructions + " " + controlledInstructions : instructions }, { role: "user", content }],
+      messages: [{ role: "developer", content: instructions + (ownerReplies ? " " + controlledInstructions : "") +
+        (readOnly ? " This is a read-only research job. Read at least one public page before completing. Never type or interact." : "") },
+      { role: "user", content }],
       response_format: { type: "json_schema", json_schema: { name: "browser_step", strict: true, schema } },
       max_completion_tokens: 500,
       store: false,
@@ -101,25 +106,28 @@ async function nextStep(goal, history, observation, signal, ownerReplies) {
   }
 }
 
-export async function runAgent(page, goal) {
+export async function runAgent(page, goal, { readOnly = false } = {}) {
   if (!process.env.OPENAI_API_KEY) throw new BrowserError("OpenAI is not configured for browser jobs.", 503);
   const history = [];
+  const sources = new Set();
   const signal = AbortSignal.timeout(70_000);
   let observation;
   for (let step = 0; step < 10 && !signal.aborted; step += 1) {
     let decision;
     try {
-      decision = await nextStep(goal, history, observation, signal);
+      decision = await nextStep(goal, history, observation, signal, undefined, readOnly);
     } catch (error) {
       if (signal.aborted) break;
       throw error;
     }
     if (decision.action === "owner_review" || decision.action === "complete") {
-      return { status: decision.action, result: decision.text.trim(), steps: step };
+      return { status: decision.action, result: decision.text.trim(), steps: step,
+        ...(readOnly ? { sources: [...sources] } : {}) };
     }
     history.push({ action: decision.action, target: decision.target.slice(0, 250) });
     try {
-      const result = await operate(page, decision);
+      const result = await operate(page, decision, { readOnly });
+      if (readOnly && decision.action === "read" && result.url) sources.add(result.url);
       observation = result.base64
         ? { image: `data:${result.mime};base64,${result.base64}` }
         : { data: result };

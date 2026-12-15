@@ -3,11 +3,12 @@ import { createServer } from "node:http";
 import { BrowserError, createPage, proofUrl, startBrowser } from "./browser.mjs";
 import { createControlledAgent, operate, required, runAgent } from "./agent.mjs";
 
-const identities = ["helix", "cody", "millie"];
+const identities = ["helix", "reign", "millie"];
 const digest = value => createHash("sha256").update(value).digest();
 const keys = new Map();
 for (const name of identities) {
-  const value = process.env[`BROWSER_KEY_${name.toUpperCase()}`];
+  const value = process.env[`BROWSER_KEY_${name.toUpperCase()}`] ||
+    (name === "reign" ? process.env.BROWSER_KEY_CODY : undefined);
   if (value?.length >= 32) keys.set(name, digest(value));
 }
 if (keys.size !== identities.length || new Set([...keys.values()].map(key => key.toString("hex"))).size !== identities.length) {
@@ -144,7 +145,8 @@ const server = createServer(async (request, response) => {
       reply(response, ready ? 200 : 503, { ready });
       return;
     }
-    const agent = request.headers["x-browser-agent"];
+    const identity = request.headers["x-browser-agent"];
+    const agent = identity === "cody" ? "reign" : identity;
     const expected = keys.get(agent);
     const provided = request.headers.authorization ?? "";
     if (!expected || !provided.startsWith("Bearer ") || !timingSafeEqual(expected, digest(provided.slice(7)))) {
@@ -167,7 +169,7 @@ const server = createServer(async (request, response) => {
       const goal = required(input.goal, "a browser goal", 2400);
       const session = await reserve(agent);
       try {
-        const result = await runAgent(session.page, goal);
+        const result = await runAgent(session.page, goal, { readOnly: agent === "reign" });
         console.log(JSON.stringify({ event: "browser_job_finished", agent, status: result.status, steps: result.steps }));
         reply(response, 200, result);
       } finally {
@@ -196,7 +198,7 @@ const server = createServer(async (request, response) => {
         reply(response, 200, { closed: true });
         return;
       }
-      reply(response, 200, await operate(session.page, input));
+      reply(response, 200, await operate(session.page, input, { readOnly: agent === "reign" }));
     } finally {
       session.busy = false;
       session.expires = Date.now() + 45_000;
