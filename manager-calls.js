@@ -674,14 +674,17 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
   const turns=liveConversation.snapshot();
   if(clientTurn===1&&!turns.some(turn=>turn.role==='daisy')&&/^(?:hello|hi|hey|hola|bueno|al[oó])[.!? ]*$/i.test(e.transcript.trim()))return;
   const previous=turns.at(-2);
-  const question=normalize(directClosingQuestion(c.payload));
+  const closingQuestion=directClosingQuestion(c.payload);
+  const previousWords=normalize(previous?.text?.normalize('NFD').replace(/\p{M}/gu,''));
+  const askedToClose=previous?.role==='daisy'&&/\?\s*$/.test(previous.text)&&
+   /\b(?:anything else|something else|algo mas|alguna otra cosa)\b/.test(previousWords);
   const words=normalize(e.transcript.normalize('NFD').replace(/\p{M}/gu,''));
-  const done=/^(?:no(?: thanks| thank you| nothing else| that s all| gracias| nada mas)?|nothing else|that s all|nada mas|eso es todo|nope|all set)$/i.test(words);
-  if(previous?.role==='daisy'&&normalize(previous.text).includes(question)&&done){
+  const done=/^(?:no(?: thanks| thank you| nothing else| that s all| that is all| that s it| that is it| gracias| nada mas| eso es todo| eso es todo gracias)?|nothing else|that s all|that s it|nada mas|eso es todo|nope|all set)$/i.test(words);
+  if(askedToClose&&done){
    await handleTool({name:'finish_call',call_id:'personal-close-'+clientTurn,arguments:JSON.stringify({outcome:'completed'}),server_initiated:true});
    return;
   }
-  requestResponse({instructions:'Respond only to the actual latest caller turn. Use the brief language. If Doug’s message and questions are covered, ask the exact closing question once and wait. Never schedule or promise a callback. If they give a plan, say you will pass it along. If they ask about recording, answer truthfully.'});
+  requestResponse({instructions:`Speak only ${directSpanish(c.payload)?'Spanish':'English'}. Respond to the actual latest caller turn. Once you have answered their question or acknowledged their message, ask exactly "${closingQuestion}" if Doug's brief has no unanswered question. Ask a maximum of one question. Stop speaking after the closing question. Avoid extra prompts to volunteer more detail before the closing question. If the recipient gives a plan, acknowledge it as a message for Doug. Never schedule or promise a callback. If they ask about recording, answer truthfully.`});
   return;
  }
  const locationCorrection=contradictsPurchaseState(e.transcript);
