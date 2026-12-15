@@ -41,7 +41,8 @@ let ready;
 
 function storage() {
   if (!ready) ready = pool.query('create table if not exists daisy_text_calls (id uuid primary key, token uuid not null, payload jsonb not null, audio jsonb not null default \'{}\', state text not null default \'claiming\', sid text, transcript jsonb not null default \'[]\', result jsonb not null default \'{}\', synced boolean not null default false, updated_at timestamptz not null default now())')
-    .then(()=>pool.query("create unique index if not exists daisy_text_owner_smoke_once on daisy_text_calls ((payload->>'owner_smoke')) where payload->>'owner_smoke'='true'"))
+    .then(()=>pool.query("create unique index if not exists daisy_text_owner_smoke_dial_once on daisy_text_calls ((payload->>'owner_smoke')) where payload->>'owner_smoke'='true' and not (state='failed' and sid is null)"))
+    .then(()=>pool.query("drop index if exists daisy_text_owner_smoke_once"))
     .catch(error => { ready = null; throw error; });
   return ready;
 }
@@ -84,18 +85,41 @@ const fixed = {
 };
 const digitNames=['zero','one','two','three','four','five','six','seven','eight','nine'];
 const digitLines=Object.fromEntries(digitNames.map((name,index)=>['digit'+index,name]));
-let reusableAudio;
-function prepareAudioFor(label) {
-  const lines = {...fixed,...digitLines,readbackStart:"I heard",readbackEnd:"Is that right?", opening:"Hi! This is Daisy, Doug's digital assistant. Doug asked me to send " + label + ". " + confirm};
-  const speech = {key:apiKey,voice:process.env.OPENAI_VOICE || 'marin',language:'English'};
-  const {opening,...reusable}=lines;
-  if(!reusableAudio){
-    reusableAudio=Promise.all(Object.entries(reusable).map(async ([name,line])=>[
-      name,{line,audio:await prepareSpeech(line,speech)},
-    ])).then(Object.fromEntries).catch(error=>{reusableAudio=null;throw error;});
+const warmLabel=resolveText({item:'prephub-sign-in'}).label;
+const speechOptions={key:apiKey,voice:process.env.OPENAI_VOICE || 'marin',language:'English'};
+let reusableAudio, warmGreeting, audioPreparationStatus='pending';
+
+async function prepareClip(name,line){
+  for(let attempt=0;attempt<3;attempt++){
+    try{return {line,audio:await prepareSpeech(line,speechOptions)};}
+    catch(error){
+      if(attempt===2)throw Error('Audio clip '+name+': '+error.message);
+      await new Promise(resolve=>setTimeout(resolve,500*(attempt+1)));
+    }
   }
-  return Promise.all([reusableAudio,prepareSpeech(opening,speech)])
-    .then(([clips,audio])=>({...clips,opening:{line:opening,audio}}));
+}
+
+async function prepareReusableAudio(){
+  const lines={...fixed,...digitLines,readbackStart:"I heard",readbackEnd:"Is that right?"};
+  const entries=Object.entries(lines), result={};
+  for(let offset=0;offset<entries.length;offset+=4){
+    await Promise.all(entries.slice(offset,offset+4).map(async([name,line])=>{
+      result[name]=await prepareClip(name,line);
+    }));
+  }
+  return result;
+}
+
+function prepareAudioFor(label) {
+  const opening="Hi! This is Daisy, Doug's digital assistant. Doug asked me to send "+label+". "+confirm;
+  if(!reusableAudio){
+    reusableAudio=prepareReusableAudio().catch(error=>{reusableAudio=null;throw error;});
+  }
+  if(label===warmLabel&&!warmGreeting){
+    warmGreeting=prepareClip('opening',opening).catch(error=>{warmGreeting=null;throw error;});
+  }
+  const greeting=label===warmLabel?warmGreeting:prepareClip('opening',opening);
+  return Promise.all([reusableAudio,greeting]).then(([clips,openingClip])=>({...clips,opening:openingClip}));
 }
 
 async function checkTextEligibility(id,to,brief) {
@@ -123,7 +147,7 @@ let eligibilityGatewayStatus='unchecked';
 
 app.use(express.json({limit:'64kb'}),express.urlencoded({extended:false,limit:'32kb'}));
 app.get('/build',(_req,res)=>res.json({section:'Daisy Text Calls',trigger:'TEXT',skill:skill.split('\n')[0],revision:process.env.RENDER_GIT_COMMIT||null,
-  isolated_calls_table:'daisy_text_calls',silence_prompt_ms:SILENCE_MS,receipt_wait_ms:RECEIPT_WAIT_MS,greeting_after_answer_ms:greetingAfterAnswerMs,live_calls_enabled:enabled,synthetic_practice_enabled:syntheticPractice,owner_smoke_only:ownerSmokeOnly,sms_sender_status:practiceSenderStatus,eligibility_gateway_status:eligibilityGatewayStatus,end_of_speech_ms:speechSilenceMs}));
+  isolated_calls_table:'daisy_text_calls',silence_prompt_ms:SILENCE_MS,receipt_wait_ms:RECEIPT_WAIT_MS,greeting_after_answer_ms:greetingAfterAnswerMs,live_calls_enabled:enabled,synthetic_practice_enabled:syntheticPractice,owner_smoke_only:ownerSmokeOnly,sms_sender_status:practiceSenderStatus,eligibility_gateway_status:eligibilityGatewayStatus,audio_preparation_status:audioPreparationStatus,end_of_speech_ms:speechSilenceMs}));
 app.get('/health',async(_req,res)=>{
   if(!base||!key||!apiKey||!auth||!account||!sender)return res.sendStatus(503);
   try{await storage();res.sendStatus(200);}catch{res.sendStatus(503);}
@@ -178,7 +202,8 @@ app.post('/calls',async(req,res)=>{
       return res.status(403).json({error:'Call blocked by existing outbound requirements'});
     }
     let audio;
-    try{audio=await prepareAudioFor(payload.message.label);}catch{
+    try{audio=await prepareAudioFor(payload.message.label);}catch(error){
+      console.error('TEXT audio preparation failed',id,error.message);
       await pool.query("update daisy_text_calls set state='failed' where id=$1",[id]);
       return res.status(502).json({error:'Approved call audio could not be prepared. No number was dialed.'});
     }
@@ -422,6 +447,12 @@ server.on('upgrade',(req,socket,head)=>{
   sockets.handleUpgrade(req,socket,head,ws=>sockets.emit('connection',ws,req));
 });
 if(require.main===module)server.listen(Number(process.env.PORT)||10000,'0.0.0.0',()=>{
+  if(enabled){
+    void prepareAudioFor(warmLabel).then(
+      ()=>{audioPreparationStatus='ready';console.info('TEXT approved audio cache ready');},
+      error=>{audioPreparationStatus='failed';console.error('TEXT audio warmup failed',error.message);},
+    );
+  }
   if(syntheticPractice&&process.env.RENDER_GIT_COMMIT){
     void initializePractice().catch(error=>console.error('TEXT practice failed',error.message));
     void checkTextEligibility('00000000-0000-4000-8000-000000000000','+12025550123',{item:'prephub-sign-in'}).then(
