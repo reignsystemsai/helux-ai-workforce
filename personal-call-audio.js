@@ -52,6 +52,10 @@ function filler(text) {
   return /^(?:(?:um+|uh+|erm|eh|hmm+|mm+|yeah|si|ok(?:ay)?)(?:\s+|$))+$/.test(words(text));
 }
 
+function confirmsAddress(text) {
+  return /^(?:yes(?: it(?: is| s) correct| that s (?:right|correct|it)| it is)?|correct|that s (?:right|correct)|it is|i agree(?: with (?:that|it))?|absolutely|that is (?:right|correct))$/.test(words(text));
+}
+
 function closingAnswer(text) {
   return /^(?:no(?: thanks| thank you| nothing else| that s all| that is all| that s it| that is it| gracias| nada mas| eso es todo| eso es todo gracias)?|nothing else|that s all|that s it|nada mas|no mas|eso es todo|que no|nope|all set)$/.test(words(text));
 }
@@ -69,4 +73,4 @@ function spellEmail(email) {
   return Array.from(email, char => marks[char] || char.toUpperCase()).join(', ');
 }
 
-module.exports = {prepareSpeech,linearToMulaw,VAD_SILENCE_MS,GOODBYE_FALLBACK_MS,filler,closingAnswer,words,emailFromSpeech,spellEmail};
+module.exports = {prepareSpeech,linearToMulaw,VAD_SILENCE_MS,GOODBYE_FALLBACK_MS,filler,confirmsAddress,closingAnswer,words,emailFromSpeech,spellEmail};
