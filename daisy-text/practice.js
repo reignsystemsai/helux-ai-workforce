@@ -7,7 +7,7 @@ const cases=[
   ['Natural yes and receipt',['Yes','I got it','No'],normal,true,1],
   ['Permission given colloquially',['Yep, go ahead','The text came through','Nothing else'],normal,true,1],
   ['Corrected destination confirmed',['No, use 202-555-0123','Those digits are correct','It arrived','No'],['readback',...normal],true,1,false,'+12025550123'],
-  ['Polite affirmative',['Please do','I received the text','No'],normal,true,1],
+  ['Read back a substantive caller note',['Please do','I received the text','Could you tell Doug to give me a call tomorrow?'],['working','sent','got','noteCallBack','hangup'],true,1],
   ['Received the link',['Absolutely','I can see the link now','No'],normal,true,1],
   ['Unambiguous refusal',['Please do not text me','No'],['declined','goodbye','hangup'],false,0],
   ['Plain no to permission',['No','Nothing else'],['declined','goodbye','hangup'],false,0],
@@ -22,7 +22,7 @@ const cases=[
   ['Hello during permission',['Hello?','Yes','I got it','No'],['confirm',...normal],true,1],
   ['Connection check while waiting',['Yes','Can you hear me?','It arrived','No'],['working','sent','receipt','got','goodbye','hangup'],true,1],
   ['Silence while confirming, then resume',[null,'Yes','Yes','I got it','No'],['silence','confirm',...normal],true,1],
-  ['Silence while waiting for the text',['Yes',null,'I got it','No'],['working','sent','receipt','got','goodbye','hangup'],true,1],
+  ['Silence while waiting for the text',['Yes',null,'I got it','No'],['working','sent','silence','got','goodbye','hangup'],true,1],
   ['Send failure does not claim success',['Yes','No'],['working','failed','goodbye','hangup'],false,1,true],
 ];
 
@@ -38,8 +38,8 @@ async function runPractice(interpret){
       prepareNumber:async()=> 'readback',
       send:async (number)=>{sentNumber=number;attempts++;if(failSend)throw Error('Simulated provider rejection');},
       receipt:value=>{received=value;},note:()=>{},
-      finish:()=>{
-        actions.push('goodbye');goodbye.begin(1);goodbye.audio();goodbye.complete('completed');
+      finish:(_reason,_source,clip='goodbye')=>{
+        actions.push(clip);goodbye.begin(1);goodbye.audio();goodbye.complete('completed');
         if(actions.includes('hangup')||!mark||goodbye.acknowledge('unrelated-mark'))premature=true;
         if(!goodbye.acknowledge(mark)||actions.includes('hangup')||waited!==1000)premature=true;
         timer();

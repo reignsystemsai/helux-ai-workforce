@@ -17,7 +17,6 @@ function createConversation({ interpret, say, send, receipt, note, finish, prepa
   let stage = 'confirm';
   let clarifying = false;
   let afterPresence = false;
-  let receiptPrompted = false;
   let corrected, readback;
   const clips = { confirm:'confirm', readback:'readback', receipt:'receipt', closing:'closing', message:'tell', sending:'working', number:'askNumber' };
 
@@ -44,11 +43,6 @@ function createConversation({ interpret, say, send, receipt, note, finish, prepa
 
   function askPresence(source) {
     if (stage === 'done' || stage === 'sending' || afterPresence || !listen()) return;
-    if (stage === 'receipt' && !receiptPrompted) {
-      receiptPrompted = true;
-      say(['receipt'], source);
-      return;
-    }
     afterPresence = true;
     say(['silence'], source);
   }
@@ -87,7 +81,7 @@ function createConversation({ interpret, say, send, receipt, note, finish, prepa
       return answer;
     }
     if (stage === 'sending') return answer;
-    if (present) {
+    if (present && !(stage === 'receipt' && answer.explicit_receipt)) {
       say([stage === 'readback' ? readback : clips[stage]], source);
       return answer;
     }
@@ -102,7 +96,11 @@ function createConversation({ interpret, say, send, receipt, note, finish, prepa
     if ((stage === 'closing' || stage === 'message') && answer.message_for_doug) {
       note(text);
       stage = 'done';
-      finish('Additional message recorded', source, 'messageGoodbye');
+      const confirmation = {
+        CALL_BACK:'noteCallBack', DOCUMENTS:'noteDocuments', APPOINTMENT:'noteAppointment',
+        QUESTION:'noteQuestion', THANKS:'noteThanks',
+      }[answer.note_kind] || 'messageGoodbye';
+      finish('Additional message recorded', source, confirmation);
       return answer;
     }
     if (answer.answer === 'OTHER-QUESTION' || answer.answer === 'UNCLEAR') {
@@ -150,7 +148,7 @@ function createConversation({ interpret, say, send, receipt, note, finish, prepa
     return answer;
   }
 
-  return {heard, askPresence, stage:()=>stage, silenceDelay:()=>stage==='receipt'&&!receiptPrompted?RECEIPT_WAIT_MS:SILENCE_MS};
+  return {heard, askPresence, stage:()=>stage, silenceDelay:()=>stage==='receipt'?RECEIPT_WAIT_MS:SILENCE_MS};
 }
 
 function silenceCheck({ speak, setTimer = setTimeout, clearTimer = clearTimeout }) {
