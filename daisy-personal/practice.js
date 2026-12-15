@@ -19,7 +19,7 @@ const cases=[
   ['Reconnect on closing',['Hello?','No, that’s everything'],['clarify'],false],
   ['Reconnect while leaving a message',['Yes','Can you hear me?','Tell Doug the escrow is ready'],['tell','tell'],true],
   ['Stray name ignored',['Brett','No'],[],false],
-  ['Stray activity ignored',['Homeworking','No'],[],false],
+  ['Activity, filler and an unfinished phrase ignored',['Homeworking','Okay','How about','No'],[],false],
   ['Clarify once',['I’m not sure','No thanks'],['clarify'],false],
   ['Stop after two unclear answers',['I’m not sure','I still can’t tell'],['clarify'],false],
   ['Silence then response',[null,'No'],['silence'],false],

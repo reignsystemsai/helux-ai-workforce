@@ -241,10 +241,17 @@ sockets.on('connection',socket=>{
     if(source&&voicedTurn!==source.turn){
       voicedTurn=source.turn;replyTiming.push({turn:source.turn,speech_stop_to_first_audio_ms:at-source.at});
     }
-    for(const clip of clips)viaTwilio({event:'media',media:{payload:clip.audio}});
-    for(const clip of clips)log('daisy',clip.line);
+    for(const entry of entries){
+      const clip=typeof entry==='string'?row.audio[entry]:entry;
+      if(!clip)continue;
+      viaTwilio({event:'media',media:{payload:clip.audio}});
+      log('daisy',clip.line);
+      if(entry==='message'){
+        messageMark='personal-relay-'+(++markCounter);
+        viaTwilio({event:'mark',mark:{name:messageMark}});
+      }
+    }
     activeMark='personal-playback-'+(++markCounter);
-    if(entries.includes('message'))messageMark=activeMark;
     viaTwilio({event:'mark',mark:{name:activeMark}});
   }
   function tell(entries,source){
@@ -255,7 +262,7 @@ sockets.on('connection',socket=>{
   function finish(reason,source,confirmation){
     if(finishing||closed)return;
     finishing=true;silence.cancel();clearTimeout(idle);clearTimeout(greetingTimer);
-    if(activeMark)viaTwilio({event:'clear'});
+    if(activeMark){messageMark=null;viaTwilio({event:'clear'});}
     activeMark=null;
     write({normal_end_requested:true,outcome:'completed',ending:reason,messages_for_doug:notes,
       stopped_reply_timing:replyTiming});
@@ -291,7 +298,7 @@ sockets.on('connection',socket=>{
         if(event.type==='session.updated'){clearTimeout(readinessTimer);sessionReady=true;for(const payload of buffered.splice(0))viaAI({type:'input_audio_buffer.append',audio:payload});}
         if(event.type==='input_audio_buffer.speech_started'&&!finishing){
           callerSpeaking=true;silence.cancel();
-          if(activeMark&&activeMark!==messageMark){viaTwilio({event:'clear'});activeMark=null;}
+          if(activeMark){messageMark=null;viaTwilio({event:'clear'});activeMark=null;}
         }
         if(event.type==='input_audio_buffer.speech_stopped'&&!finishing){
           callerSpeaking=false;lastStop={turn:++turn,at:Date.now()};
@@ -333,10 +340,11 @@ sockets.on('connection',socket=>{
         if(sessionReady)viaAI({type:'input_audio_buffer.append',audio:event.media.payload});
         else if(buffered.length<300)buffered.push(event.media.payload);
       }else if(event.event==='mark'&&row){
-        if(!finishing&&activeMark===event.mark.name){
-          if(messageMark===activeMark){write({brief_playback_confirmed_at:new Date().toISOString()});messageMark=null;}
-          activeMark=null;armSilence();
+        if(messageMark&&messageMark===event.mark.name){
+          write({brief_playback_confirmed_at:new Date().toISOString()});
+          messageMark=null;
         }
+        if(!finishing&&activeMark===event.mark.name){activeMark=null;armSilence();}
         if(finishing&&goodbye.acknowledge(event.mark.name)){
           hangupSafety=setTimeout(()=>{if(!closed)void hangingUp();},8000);
         }
