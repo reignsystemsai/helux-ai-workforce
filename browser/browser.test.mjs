@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkPage, proofUrl } from "./browser.mjs";
-import { operate } from "./agent.mjs";
+import { operate, runAgent } from "./agent.mjs";
 
 test("restricts the default URL and redirects to explicitly reviewed HTTPS pages", () => {
   assert.equal(checkPage(proofUrl).href, proofUrl);
@@ -16,6 +16,27 @@ test("restricts the default URL and redirects to explicitly reviewed HTTPS pages
   ]) assert.throws(() => checkPage(url));
 });
 
+test("read-only research records the pages the browser actually read", async t => {
+  const oldKey = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = "test-key";
+  t.after(() => {
+    if (oldKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = oldKey;
+  });
+  const steps = [
+    { action: "open", target: proofUrl, text: "" },
+    { action: "read", target: "", text: "" },
+    { action: "complete", target: "", text: "DPA homepage findings" },
+  ];
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    choices: [{ finish_reason: "stop", message: { content: JSON.stringify(steps.shift()) } }],
+  }));
+  const result = await runAgent({ open: async () => ({ url: proofUrl }), read: async () => ({ url: proofUrl }) },
+    "Research the DPA homepage", { readOnly: true });
+  assert.deepEqual(result.sources, [proofUrl]);
+  assert.equal(result.status, "complete");
+});
+
 test("routes supported browser actions without an arbitrary execution operation", async () => {
   const page = {
     open: async url => ({ url }),
@@ -28,6 +49,8 @@ test("routes supported browser actions without an arbitrary execution operation"
   for (const action of ["submit", "send", "delete", "purchase", "login", "publish", "evaluate"]) {
     await assert.rejects(operate(page, { action }), /Unknown browser action/);
   }
+  await assert.rejects(operate(page, { action: "type", target: "#search", text: "draft" }, { readOnly: true }), /read-only/);
+  assert.deepEqual(await operate(page, { action: "open", target: proofUrl }, { readOnly: true }), { url: proofUrl });
 });
 
 test("stages only the reviewed DPA intake and rejects alternate actions and consent", async () => {

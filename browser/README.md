@@ -2,11 +2,11 @@
 
 Render private Docker service in Virginia. Use `browser/render.yaml` for a standalone Blueprint with automatic sync disabled, or create a Private Service named `browser` with the `browser` root directory, Docker runtime, and the settings in that file. The image and npm package use the same pinned Playwright version.
 
-Use the owner-approved Standard 2 GB instance. Run one browser session or job at a time and check memory and sandbox startup on Render before expanding usage. Use the service's internal address with the matching per-agent key. Supply the existing OpenAI key as a Render secret and distribute each browser key only to its matching Render agent. Helix, Cody, and Millie run from the DPAHelpCenter repository. Their callers need the internal address and agent credential.
+Use the owner-approved Standard 2 GB instance. Run one browser session or job at a time and check memory and sandbox startup on Render before expanding usage. Use the service's internal address with the matching per-agent key. Supply the existing OpenAI key as a Render secret and distribute each browser key only to its matching Render agent. Helix, Reign, and Millie run from the DPAHelpCenter repository. Reign accepts the existing `BROWSER_KEY_CODY` binding or `BROWSER_KEY_REIGN` when configured.
 
 ## API
 
-Send `X-Browser-Agent: helix` (or `cody` or `millie`), `Authorization: Bearer <that agent's key>`, and `Content-Type: application/json` on POST requests.
+Send `X-Browser-Agent: helix` (or `reign` or `millie`), `Authorization: Bearer <that agent's key>`, and `Content-Type: application/json` on POST requests. `cody` remains a compatibility alias for `reign`. Reign can read pages, follow approved links, and take screenshots.
 
 | Endpoint | Body | Result |
 | --- | --- | --- |
