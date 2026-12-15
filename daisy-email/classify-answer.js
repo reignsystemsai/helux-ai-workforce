@@ -4,9 +4,9 @@ const {emailFromSpeech}=require('../personal-call-audio');
 const STAGES=new Set(['confirm','readback','address','receipt','closing','sending','message']);
 const LABELS=['YES','NO','UNCLEAR','OTHER-QUESTION'];
 const contactPatterns=[
-  /[^\s@]+@[^\s@]+/g,
+  /@/g,
   /\b(?:at|arroba)\s+[\w -]+?\s+(?:dot|punto)\s+\w+\b/gi,
-  /\+?\d(?:[\s().-]*\d){6,}/g,
+  /\+?\d(?:[\s(),.\/-]*\d){6,}/g,
   /\b(?:(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)[\s,.-]+){6,}(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\b/gi,
 ];
 
