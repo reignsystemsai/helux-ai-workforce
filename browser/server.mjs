@@ -1,7 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { BrowserError, createPage, proofUrl, startBrowser } from "./browser.mjs";
-import { operate, required, runAgent } from "./agent.mjs";
+import { createControlledAgent, operate, required, runAgent } from "./agent.mjs";
 
 const identities = ["helix", "cody", "millie"];
 const digest = value => createHash("sha256").update(value).digest();
@@ -51,12 +51,12 @@ async function release(session) {
   }
 }
 
-async function reserve(agent) {
+async function reserve(agent, interactive = false) {
   if (active) throw new BrowserError("Browser is busy. Retry shortly.", 429);
   const session = { agent, id: randomUUID(), busy: true };
   active = session;
   try {
-    session.page = await createPage(await startBrowser());
+    session.page = await createPage(await startBrowser(), { interactive });
     return session;
   } catch (error) {
     await release(session);
@@ -76,6 +76,68 @@ async function prove() {
   }
 }
 
+const controlledRoute = "/v1/helix/jobs";
+const controlKey = process.env.BROWSER_CONTROL_KEY;
+const recentResults = new Map();
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const waitingTime = 30 * 60_000;
+
+async function controlledJob(input) {
+  const { jobId, stepId, action } = input;
+  if (!uuid.test(jobId ?? "") || !uuid.test(stepId ?? "") ||
+      !["start", "answer", "next", "approve", "cancel"].includes(action)) {
+    throw new BrowserError("Invalid browser job step.");
+  }
+  const cacheKey = jobId + ":" + stepId;
+  const cached = recentResults.get(cacheKey);
+  if (cached) return cached.result;
+
+  let session = active;
+  if (action === "start") {
+    const goal = required(input.goal, "a browser goal", 2400);
+    session = await reserve("helix", true);
+    session.jobId = jobId;
+    session.advance = createControlledAgent(session.page, goal, { proof: input.proof === true });
+  } else {
+    if (session?.jobId !== jobId) throw new BrowserError("The browser session expired or restarted.", 410);
+    if (session.busy) throw new BrowserError("Browser step is already running.", 429);
+    const expected = { answer: "question", next: "continue", approve: "approval" };
+    if (action !== "cancel" && session.status !== expected[action]) {
+      throw new BrowserError("This browser step is out of order.", 409);
+    }
+  }
+
+  session.busy = true;
+  let result;
+  try {
+    if (action === "cancel") {
+      result = { status: "cancelled", result: "Browser job cancelled." };
+    } else if (action === "approve") {
+      console.log(JSON.stringify({ event: "browser_submission_approved", jobId, stepId }));
+      try {
+        result = await session.page.submit();
+      } catch {
+        result = { status: "blocked", result: "Submission outcome is unknown. Check PrepHub before retrying." };
+      }
+      console.log(JSON.stringify({ event: "browser_submission_result", jobId, stepId, status: result.status }));
+    } else {
+      result = await session.advance(input);
+    }
+    session.status = result.status;
+    recentResults.set(cacheKey, { result, expires: Date.now() + waitingTime });
+    if (["question", "approval", "continue"].includes(result.status)) {
+      session.expires = Date.now() + waitingTime;
+      session.busy = false;
+    } else {
+      await release(session);
+    }
+    return result;
+  } catch (error) {
+    await release(session);
+    throw error;
+  }
+}
+
 const server = createServer(async (request, response) => {
   try {
     if (request.method === "GET" && request.url === "/health") {
@@ -91,6 +153,15 @@ const server = createServer(async (request, response) => {
     if (stopping || !ready) throw new BrowserError("Browser is starting or stopping.", 503);
     if (request.method !== "POST") throw new BrowserError("Use POST.", 405);
     const input = await body(request);
+
+    if (request.url === controlledRoute) {
+      if (agent !== "helix" || !controlKey || controlKey.length < 32 ||
+          !timingSafeEqual(digest(request.headers["x-browser-control-key"] ?? ""), digest(controlKey))) {
+        throw new BrowserError("Unauthorized.", 401);
+      }
+      reply(response, 200, await controlledJob(input));
+      return;
+    }
 
     if (request.url === "/v1/jobs") {
       const goal = required(input.goal, "a browser goal", 2400);
@@ -114,7 +185,7 @@ const server = createServer(async (request, response) => {
 
     if (request.url !== "/v1/actions") throw new BrowserError("Unknown browser route.", 404);
     const session = active;
-    if (!session || session.agent !== agent || session.id !== input.sessionId) {
+    if (!session || session.jobId || session.agent !== agent || session.id !== input.sessionId) {
       throw new BrowserError("Browser session not found.", 404);
     }
     if (session.busy) throw new BrowserError("Session is busy. Retry shortly.", 429);
@@ -144,6 +215,7 @@ const server = createServer(async (request, response) => {
 server.requestTimeout = 15_000;
 server.headersTimeout = 10_000;
 setInterval(() => {
+  for (const [key, item] of recentResults) if (item.expires <= Date.now()) recentResults.delete(key);
   if (active && !active.busy && active.expires <= Date.now()) {
     active.busy = true;
     release(active).catch(() => {});

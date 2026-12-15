@@ -29,3 +29,22 @@ The model returns an English `owner_review` result to the requesting agent for w
 ## Render proof
 
 On startup with `BROWSER_PROOF_ON_START=true`, Chromium opens DPA Help Center. Look for a `browser_proof_passed` entry containing the final URL and visible H1 in Render Logs. Check `browser_ready` separately. Confirm the job route from an authorized agent after its key and OpenAI configuration are in place.
+
+### Helix browser jobs
+
+Helix runs owner BROWSE jobs through `POST /v1/helix/jobs`. Configure the existing
+private service and Helix with the same dedicated `BROWSER_CONTROL_KEY` (at least
+32 random characters) and the existing `BROWSER_KEY_HELIX`. Set
+`BROWSER_PRIVATE_URL` on Helix to the service's Render internal HTTP address.
+The existing per-agent endpoint and browser credentials still work independently.
+
+Helix waits in Supabase for an owner reply or approval. Chromium keeps the job
+page isolated while it waits. The DPA intake traffic is captured as a single
+prepared request. Only Helix's approval continuation can release it. The
+browser records the approved submission attempt and its result with the job ID.
+A Render restart discards any unsubmitted draft. A submission with an uncertain
+receipt requires checking PrepHub before retrying.
+
+The initial write integration covers the DPA Help Center eligibility form. Other
+pages use the reviewed public-page allowlist. Unreviewed destinations or write
+routes require manual handling.

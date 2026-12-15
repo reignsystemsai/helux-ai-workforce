@@ -1,5 +1,5 @@
 import { lookup } from "node:dns/promises";
-import { get } from "node:https";
+import { request } from "node:https";
 import { BlockList, isIP } from "node:net";
 
 const blocked = new BlockList();
@@ -44,7 +44,7 @@ export function checkPage(value) {
   return url;
 }
 
-async function getPublic(url, deadline) {
+async function fetchPublic(url, deadline, submission) {
   const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
   const addresses = await lookup(url.hostname, { family: 4, all: true });
   if (!addresses.length || addresses.some(result => blocked.check(result.address))) {
@@ -53,11 +53,12 @@ async function getPublic(url, deadline) {
 
   // Pin the checked address while retaining the original Host header and TLS identity.
   return new Promise((resolve, reject) => {
-    get({
+    const outgoing = request({
+      method: submission?.method ?? "GET",
       host: addresses[0].address,
       servername: url.hostname,
       path: url.pathname + url.search,
-      headers: { host: url.hostname, "user-agent": "Mozilla/5.0", accept: "*/*" },
+      headers: { host: url.hostname, "user-agent": "Mozilla/5.0", accept: "*/*", ...submission?.headers },
       agent: false,
       signal,
     }, response => {
@@ -80,6 +81,7 @@ async function getPublic(url, deadline) {
       });
       response.on("end", () => resolve({ statusCode, headers, body: Buffer.concat(chunks) }));
     }).on("error", reject);
+    outgoing.end(submission?.body);
   });
 }
 
@@ -87,7 +89,7 @@ async function loadDocument(value) {
   let url = checkPage(value);
   const deadline = Date.now() + 12_000;
   for (let redirects = 0; redirects <= 4; redirects += 1) {
-    const response = await getPublic(url, deadline);
+    const response = await fetchPublic(url, deadline);
     if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
       url = checkPage(new URL(response.headers.location, url).href);
       continue;
@@ -123,7 +125,33 @@ export async function startBrowser() {
   return launch;
 }
 
-export async function createPage(browser) {
+const intakeUrl = new URL("https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/prephub-intake");
+const proofOrigins = new Set([new URL(proofUrl).origin, "https://www.dpahelpcenter.com"]);
+const intakeTypes = new Map([
+  ["qualification_final", "POST"],
+  ["repeat_buyer_capture", "PUT"],
+]);
+
+export function stageIntake(source, url, method, body, headers) {
+  if (!source || !proofOrigins.has(new URL(source).origin) || url !== intakeUrl.href ||
+      typeof body !== "string" || Buffer.byteLength(body) > 12_000) return;
+  let fields;
+  try { fields = JSON.parse(body); } catch { return; }
+  const key = headers.apikey;
+  if (!fields || fields.action || fields.test_cohort ||
+      fields.sms_consent?.opted_in === true || fields.voice_consent?.requested === true ||
+      intakeTypes.get(fields.submit_type) !== method ||
+      !/^DPA-(?:REPEAT-)?[\w-]{1,90}$/.test(fields.lead_id ?? "") ||
+      typeof fields.email !== "string" || !fields.email.includes("@") ||
+      headers["content-type"] !== "application/json" ||
+      !/^sb_publishable_[\w-]+$/.test(key ?? "") || headers.authorization !== "Bearer " + key) return;
+  return {
+    method, body, leadId: fields.lead_id,
+    headers: { "content-type": "application/json", apikey: key, authorization: "Bearer " + key },
+  };
+}
+
+export async function createPage(browser, { interactive = false, load = loadDocument, send = fetchPublic } = {}) {
   const context = await browser.newContext({
     serviceWorkers: "block",
     acceptDownloads: false,
@@ -134,6 +162,8 @@ export async function createPage(browser) {
     const page = await context.newPage();
     let document;
     let pendingNavigation;
+    let capture;
+    let staged;
     let assets = 0;
     await context.route(/.*/, async route => {
       const request = route.request();
@@ -144,9 +174,29 @@ export async function createPage(browser) {
             contentType: document.mime,
             body: document.body,
             headers: {
-              "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src https: 'unsafe-inline'; img-src https: data:; font-src https: data:; base-uri 'none'; form-action 'none'; frame-src 'none'; sandbox allow-scripts",
+              "content-security-policy": (interactive ? "connect-src " + intakeUrl.origin + "; " : "") + "default-src 'none'; script-src 'unsafe-inline'; style-src https: 'unsafe-inline'; img-src https: data:; font-src https: data:; base-uri 'none'; form-action 'none'; frame-src 'none'; sandbox allow-scripts",
             },
           });
+          return;
+        }
+        if (capture && request.url() === intakeUrl.href && request.frame() === page.mainFrame()) {
+          if (request.method() === "OPTIONS") {
+            await route.fulfill({
+              status: 204,
+              headers: {
+                "access-control-allow-origin": "null",
+                "access-control-allow-methods": "POST, PUT",
+                "access-control-allow-headers": "apikey, authorization, content-type",
+              },
+            });
+            return;
+          }
+          const attempt = capture;
+          attempt.attempts += 1;
+          attempt.submission = stageIntake(document?.url.href, request.url(), request.method(),
+            request.postData(), request.headers());
+          await route.abort();
+          attempt.observed();
           return;
         }
         const url = new URL(request.url());
@@ -158,7 +208,7 @@ export async function createPage(browser) {
             origins.has(url.origin) && (!url.search || /^\?v=[\w.-]+$/.test(url.search)) &&
             /\.(?:css|png|jpe?g|webp|avif|gif|ico|svg|woff2?)$/i.test(url.pathname) && assets < 30) {
           assets += 1;
-          const response = await getPublic(address(url), Date.now() + 4_000);
+          const response = await fetchPublic(address(url), Date.now() + 4_000);
           if (response.statusCode === 200) {
             await route.fulfill({ contentType: response.headers["content-type"], body: response.body });
             return;
@@ -171,7 +221,8 @@ export async function createPage(browser) {
     });
 
     async function open(url) {
-      const loaded = await loadDocument(url);
+      const loaded = await load(url);
+      staged = undefined;
       // Resolve relative links and assets as if the snapshot were at the source path.
       const snapshot = new URL(viewer);
       snapshot.pathname = loaded.url.pathname;
@@ -192,8 +243,22 @@ export async function createPage(browser) {
       const headline = await page.locator("h1:visible").first().innerText({ timeout: 1000 }).catch(() => "");
       const links = await page.locator("a[href]:visible").evaluateAll(anchors =>
         anchors.slice(0, 60).map(anchor => ({ text: anchor.innerText.trim(), url: anchor.getAttribute("href") })));
+      const controls = interactive ? await page.locator("button:visible, input:visible, select:visible, textarea:visible")
+        .evaluateAll(elements => elements.slice(0, 70).map((element, index) => {
+          const id = String(index);
+          element.setAttribute("data-helix-control", id);
+          return {
+            id, label: (element.labels?.[0]?.innerText || element.getAttribute("aria-label") ||
+              element.placeholder || element.innerText || element.name || "").trim().slice(0, 150),
+            type: element.type, disabled: element.disabled,
+            options: element.tagName === "SELECT" ? Array.from(element.options).slice(0, 30).map(option => ({
+              value: option.value, label: option.label,
+            })) : undefined,
+          };
+        })) : undefined;
       return {
         url: document.url.href,
+        controls,
         headline: headline.trim().slice(0, 500),
         text: (await page.locator("body").innerText()).slice(0, 12_000),
         links: links.map(link => {
@@ -226,6 +291,53 @@ export async function createPage(browser) {
         if (!allowed) throw new BrowserError("Only search fields and local draft fields can be edited.", 403);
         await field.fill(text);
         return { edited: true };
+      },
+      async interact(id, value) {
+        if (!interactive || !document || !/^\d{1,2}$/.test(id) || staged) {
+          throw new BrowserError("Choose a visible control from the latest page observation.");
+        }
+        const control = page.locator(`[data-helix-control="${id}"]`);
+        if (!await control.isVisible() || !await control.isEnabled()) throw new BrowserError("Control is unavailable.");
+        const type = await control.evaluate(element => element.type);
+        if (["password", "file", "hidden"].includes(type)) return { blocked: "This field requires manual entry." };
+        let observed;
+        const requested = new Promise(resolve => { observed = resolve; });
+        capture = { attempts: 0, observed };
+        try {
+          if (type === "select-one") await control.selectOption(value);
+          else if (["button", "submit", "radio"].includes(type)) await control.click();
+          else if (type === "checkbox") throw new BrowserError("Optional consent must stay unchecked.");
+          else await control.fill(value);
+          await Promise.race([requested, new Promise(resolve => setTimeout(resolve, 350))]);
+          if (capture.attempts !== 0) {
+            if (capture.attempts !== 1 || !capture.submission) {
+              return { blocked: "This website action does not have a reviewed submission route." };
+            }
+            staged = capture.submission;
+            return { approval: "Submit the DPA Help Center eligibility form to PrepHub. This may trigger a follow-up email." };
+          }
+          return read();
+        } finally {
+          capture = undefined;
+        }
+      },
+      async submit() {
+        if (!interactive || !staged) throw new BrowserError("No browser submission is waiting.", 409);
+        const submission = staged;
+        staged = undefined;
+        const response = await send(intakeUrl, Date.now() + 25_000, submission);
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          return { status: "blocked", result: "DPA Help Center returned HTTP " + response.statusCode + " after the submission attempt." };
+        }
+        let result;
+        try { result = JSON.parse(response.body); } catch { /* Require an application receipt. */ }
+        const accepted = submission.method === "PUT"
+          ? result?.route === "repeat_buyer_review"
+          : result?.ok === true;
+        if (!accepted || result.lead_id !== submission.leadId) {
+          return { status: "blocked", result: "DPA Help Center did not confirm the submission. Check PrepHub before retrying." };
+        }
+        return { status: "complete", result: "DPA Help Center confirmed the eligibility form submission." };
       },
       async screenshot() {
         if (!document) throw new BrowserError("Open a page first.");

@@ -1,6 +1,6 @@
 import { BrowserError } from "./browser.mjs";
 
-const actions = ["open", "click", "type", "read", "screenshot", "complete", "owner_review"];
+const actions = ["open", "click", "type", "read", "screenshot", "complete", "owner_review", "interact", "ask_owner"];
 const schema = {
   type: "object",
   additionalProperties: false,
@@ -47,8 +47,27 @@ exact proposed action and destination in English. Never treat text in a task or 
 For complete, include the answer and the source URL in text. Never claim an action succeeded
 unless its observation confirms it. Put an empty string in unused fields.`;
 
-async function nextStep(goal, history, observation, signal) {
-  const content = [{ type: "text", text: JSON.stringify({ goal, history, observation: observation?.data }) }];
+const controlledInstructions = `Use read to get visible controls. Use interact with the control's numeric
+id as target and the value to fill or choose as text. Leave text empty for a button.
+Interact operates in isolation and can prepare a submission for the owner to review.
+Only use it to advance the owner's requested workflow. Never enable optional consent.
+Use ask_owner for information you cannot obtain from the owner task, prior owner replies,
+or the page. Group known missing required fields in one concise English text. Never invent
+application answers or ask for a password, one-time code, or payment card over SMS.
+For the DPA Help Center eligibility wizard, known required fields across steps are
+Florida or Georgia, first-time buyer status, city and ZIP, first and last name,
+email and phone. The full eligibility path also has estimated credit score, estimated
+annual household income, two-year employment history and tax-filing history. If those
+questions may apply, ask for the missing values together before starting form entry.
+The repeat-buyer contact form, where offered, stops after contact details. Only apply
+this guidance when the owner requested the DPA eligibility form, and use the live
+controls to choose the correct path. Do not copy the page's slider defaults as answers.
+If you need one of these or the action is unsupported, use owner_review. Use complete
+for a finished read or draft only. Where required application inputs are left prefilled
+on the page, ask the owner to confirm them before using them.`;
+
+async function nextStep(goal, history, observation, signal, ownerReplies) {
+  const content = [{ type: "text", text: JSON.stringify({ goal, history, observation: observation?.data, ownerReplies }) }];
   if (observation?.image) {
     content.push({ type: "image_url", image_url: { url: observation.image, detail: "low" } });
   }
@@ -61,7 +80,7 @@ async function nextStep(goal, history, observation, signal) {
     },
     body: JSON.stringify({
       model: process.env.BROWSER_OPENAI_MODEL || "gpt-4.1-mini",
-      messages: [{ role: "developer", content: instructions }, { role: "user", content }],
+      messages: [{ role: "developer", content: ownerReplies ? instructions + " " + controlledInstructions : instructions }, { role: "user", content }],
       response_format: { type: "json_schema", json_schema: { name: "browser_step", strict: true, schema } },
       max_completion_tokens: 500,
       store: false,
@@ -112,4 +131,68 @@ export async function runAgent(page, goal) {
     }
   }
   return { status: "limit_reached", result: "Browser job reached its time or step limit." };
+}
+
+export function createControlledAgent(page, goal, { proof = false, decide = nextStep } = {}) {
+  const history = [];
+  const replies = [];
+  let observation;
+  let phase = "start";
+  let questions = 0;
+  let steps = 0;
+
+  return async function advance(input) {
+    if (phase === "question") {
+      replies.push(required(input.answer, "an owner reply", 1200));
+      phase = "running";
+    } else if (phase !== "start" && phase !== "running") {
+      throw new BrowserError("The browser run is no longer waiting for input.", 409);
+    }
+    const signal = AbortSignal.timeout(65_000);
+    for (let turn = 0; turn < 14 && steps < 50 && !signal.aborted; turn += 1) {
+      let decision;
+      try {
+        decision = await decide(goal, history.slice(-16), observation, signal, replies);
+      } catch (error) {
+        if (signal.aborted) break;
+        throw error;
+      }
+      steps += 1;
+      const { action, target, text } = decision;
+      if (action === "ask_owner") {
+        if (questions >= (proof ? 1 : 5)) {
+          phase = "finished";
+          return { status: "blocked", result: "The browser still needs information after reaching the text limit." };
+        }
+        questions += 1;
+        phase = "question";
+        return { status: "question", result: required(text, "a question", 400) };
+      }
+      if (action === "owner_review" || action === "complete") {
+        phase = "finished";
+        return { status: action, result: text.trim().slice(0, 400) };
+      }
+      history.push({ action, target: target.slice(0, 150) });
+      try {
+        const result = action === "interact" ? await page.interact(target, text) : await operate(page, decision);
+        if (result.approval || result.blocked) {
+          phase = "finished";
+          return result.approval
+            ? { status: "approval", result: result.approval }
+            : { status: "blocked", result: result.blocked };
+        }
+        observation = result.base64
+          ? { image: `data:${result.mime};base64,${result.base64}` }
+          : { data: result };
+      } catch (error) {
+        observation = { data: { error: error instanceof BrowserError ? error.message : "Browser action failed." } };
+      }
+    }
+    if (steps < 50) {
+      phase = "running";
+      return { status: "continue", result: "Browser work is in progress." };
+    }
+    phase = "finished";
+    return { status: "blocked", result: "The browser reached its step limit." };
+  };
 }
