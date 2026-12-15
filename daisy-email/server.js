@@ -71,7 +71,7 @@ const answerYes = text => /^(?:yes(?: .*)?|correct|that s (?:right|correct)|that
   !/\b(?:but|wrong|different|no|not|neither)\b/.test(text);
 const saysHello = text => /^(?:hello|hi|hey|are you there|can you hear me)(?: hello)*$/.test(text);
 const endsNow = text => /^(?:bye|goodbye|i have to go|stop|stop calling|wrong number|that s it|that s all|nothing else|no that s it)$/.test(text);
-const gotEmail = text => /^(?:yes |yeah )?(?:i )?(?:got it|got the email|received it|received the email|see it|have it|it arrived|it s here|it came through)(?: (?:thanks|thank you|now))?$/.test(text);
+const gotEmail = text => /^(?:i said )?(?:(?:yes|correct)(?: (?:i )?(?:got it|got the email|received it|received the email|see it|have it|it arrived|it s here|it came through))?|(?:yeah )?(?:i )?(?:got it|got the email|received it|received the email|see it|have it|it arrived|it s here|it came through))(?: (?:thanks|thank you|now))?$/.test(text);
 
 function prepareAudioFor(address) {
   const question = "I have your email as " + address + ". Is that correct?";
