@@ -1,6 +1,11 @@
 'use strict';
 
 const {silenceCheck,SILENCE_MS}=require('../daisy-email/conversation');
+const {spanish}=require('../program-policy');
+
+function messageLanguage(message){
+  return spanish(message)||/\b(?:te extraño|muchos besos|quiero verte|eres muy bonita|invitarte|encantaría)\b/iu.test(message)?'Spanish':'English';
+}
 
 function createConversation({interpret,say,finish,note,confirmMessage,listen=()=>true}){
   let stage='closing', clarified=false;
@@ -46,4 +51,4 @@ function createConversation({interpret,say,finish,note,confirmMessage,listen=()=
   }
   return {heard};
 }
-module.exports={createConversation,silenceCheck,SILENCE_MS};
+module.exports={createConversation,silenceCheck,SILENCE_MS,messageLanguage};

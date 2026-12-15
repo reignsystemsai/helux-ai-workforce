@@ -7,7 +7,7 @@ const { Pool } = require('pg');
 const twilio = require('twilio');
 const WebSocket = require('ws');
 const { prepareSpeech } = require('../personal-call-audio');
-const { createConversation, silenceCheck } = require('./conversation');
+const { createConversation, silenceCheck, messageLanguage } = require('./conversation');
 const { classifyAnswer } = require('./classify-answer');
 const { runPractice } = require('./practice');
 const { createGoodbyePlayback } = require('../goodbye-playback');
@@ -120,12 +120,11 @@ app.post('/calls',async(req,res)=>{
   const message=typeof input.script?.objective==='string'?input.script.objective.trim():'';
   if(!uuid.test(id||'')||!/^\+[1-9]\d{7,14}$/.test(to||'')||input.voice_section!=='daisy-personal-v2'||
      input.call_mode!=='direct_number'||input.direct_number!==true||input.owner_authorized!==true||
-     !message||message.length>1200||input.personal_vault_email||input.personal_vault_text||
-     !['English','Spanish'].includes(input.message_language))return res.status(422).json({error:'An approved personal message and its language are required'});
+     !message||message.length>1200||input.personal_vault_email||input.personal_vault_text)return res.status(422).json({error:'An approved personal message and its language are required'});
   if(ownerSmoke&&to!=='+13055189384')return res.sendStatus(403);
   try{
     await storage();
-    const payload={to,message,language:input.message_language};
+    const payload={to,message,language:messageLanguage(message)};
     const inserted=await pool.query('insert into daisy_personal_v2_calls(id,token,payload) values($1,$2,$3) on conflict(id) do nothing returning *',[id,randomUUID(),payload]);
     if(!inserted.rowCount){
       const previous=await read(id);
