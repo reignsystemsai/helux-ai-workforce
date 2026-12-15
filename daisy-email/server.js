@@ -62,7 +62,7 @@ const fixed = {
   mismatch:"I'll check with Doug before sending to a different address. " + closing,
   failed:"I couldn't confirm the email was sent. " + closing,
   working:"I'm sending it now.",
-  wait:"I'm here when you're ready.",
+  wait:"Please let me know when the email arrives.",
   receipt:"Did the welcome email arrive?",
   acknowledged:"I'll pass that along to Doug. " + closing,
   tell:"What would you like me to tell Doug?",
@@ -73,7 +73,7 @@ const saysHello = text => /^(?:hello|hi|hey|are you there|can you hear me)(?: he
 const endsNow = text => /^(?:bye|goodbye|i have to go|stop|stop calling|wrong number|that s it|that s all|nothing else|no that s it)$/.test(text);
 const gotEmail = text => {
   const confirmation = text.replace(/^daisy\s+/, '').replace(/^i said\s+/, '');
-  return /^(?:yes|correct|(?:yes |yeah )?(?:i )?(?:got it|got the (?:welcome )?email|received it|received the (?:welcome )?email|see it|have it|it arrived|the (?:welcome )?email arrived|it s here|it came through))(?: (?:thanks|thank you|now))?$/.test(confirmation);
+  return /^(?:yes|correct|(?:yes |yeah )?(?:i )?(?:got it|got the (?:welcome )?email|received it|received the (?:welcome )?email|see it|have it|it arrived|the (?:welcome )?email arrived|it s here|it s in my inbox|it came(?: in| through)?))(?: (?:thanks|thank you|now))?$/.test(confirmation);
 };
 
 function prepareAudioFor(address) {
@@ -257,7 +257,7 @@ sockets.on('connection',socket=>{
     })();
   }
   function unclear(source){
-    if(unsure){tell(['wait'],source);return;}
+    if(unsure){tell(['here'],source);return;}
     unsure=true;tell([previousQuestion],source);
   }
   async function heard(transcriptText){
