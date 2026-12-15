@@ -42,7 +42,7 @@ function createConversation({ interpret, say, send, receipt, note, finish, liste
     let answer;
     try { answer = await interpret({stage, text}); }
     catch { return { ignored:true }; }
-    if (!listen() || stage !== pending || answer.noise) return { ignored:true };
+    if (!listen() || stage !== pending || (answer.noise && !answer.connection_check)) return { ignored:true };
 
     // The presence prompt never changes what a yes or no authorizes.
     const present = afterPresence;
