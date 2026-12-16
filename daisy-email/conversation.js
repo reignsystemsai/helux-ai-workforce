@@ -3,7 +3,7 @@
 const SILENCE_MS=6000;
 const RECEIPT_SILENCE_MS=20000;
 const ENDS_WITH_ADDRESS=/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i;
-function createConversation({address,lines,interpret,say,send,receipt,note,finish,confirmMessage=async()=>null,prepareReadback,readbackPlayed,listen=()=>true}){
+function createConversation({address,lines,interpret,say,send,receipt,note,finish,confirmMessage=async()=>null,prepareReadback,readbackPlayed,runSend=operation=>operation(),listen=()=>true}){
   let stage='confirm', question='question', clarified=false, corrected, readback, awaitingPresence=false, presenceStage;
   const briefQuestion=()=>stage==='readback'?readback:stage==='confirm'?'confirmSimple':stage==='receipt'?'receipt':question;
   function close(clip,source){
@@ -75,8 +75,10 @@ function createConversation({address,lines,interpret,say,send,receipt,note,finis
         if(stage==='readback'&&(!playedAt||playedAt>(source?.at||Date.now()))){unclear(source);return decision;}
         const confirmation=corrected&&corrected!==address?{played_at:playedAt,confirmed_at:Date.now()}:undefined;
         stage='sending';question='working';clarified=false;say(['working'],source);
-        try{await send(corrected||address,confirmation);if(listen()){stage='receipt';question='receipt';say(['sent'],source);}}
-        catch{if(listen())close('failed',source);}
+        await runSend(async()=>{
+          try{await send(corrected||address,confirmation);if(listen()){stage='receipt';question='receipt';say(['sent'],source);}}
+          catch{if(listen())close('failed',source);}
+        });
         return decision;
       }
       if(decision.answer==='NO'){
