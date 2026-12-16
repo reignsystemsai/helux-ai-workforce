@@ -29,7 +29,7 @@ const receipt=tool('record_receipt','Record whether the caller described receipt
 });
 const note=tool('relay_note','Use when the caller leaves a complete substantive note for Doug. Capture every detail and preserve who will do what.',{
   note:{type:'string',description:'Exact caller words containing the note, no omissions.'},
-  repeat_back:{type:'string',description:"The complete one-line repeat-back from Daisy to the caller, beginning Got it, I'll tell Doug. Preserve every fact, detail, qualifier, name, amount, time, date and commitment. The caller's first-person actions become you or you'll. Daisy must never claim the caller's action. No question or goodbye."},
+  repeat_back:{type:'string',description:"The complete one-line repeat-back from Daisy to the caller, beginning Got it, I'll tell Doug. Preserve every fact, detail, qualifier, name, amount, time, date and commitment. The caller's first-person actions become you or you'll. Daisy must never claim the caller's action. Convert the caller’s “we” or “our” too: use “you and your team” if the group is known, or “you said [the thing] is needed” if the group is unspecified. Never keep a caller’s “we” as Daisy’s “we”. Example: “We need a one-week extension” becomes “you said a one-week extension is needed”. No question or goodbye."},
 });
 const consent={confirmed:{type:'boolean',description:'The caller clearly confirmed the authorized destination and consented.'}};
 

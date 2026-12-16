@@ -27,7 +27,7 @@ const noteChecks=[
   [/(385[,\s]?000|385 thousand|three hundred eighty.five thousand)/i,/(two|2) conditions.*(?:still )?open/i,/\byou(?:'ll| will)\s+email\b/i,/\bDoug\b/i,/\btomorrow\b/i,/\b(?:five|5)(?:\s*p\.?m\.?)?\b/i],
   [/\byou(?:'ll| will)\s+meet\b/i,/caf[eé]/i,/\b(?:two|2)\b/i,/\bFriday\b/i,/\bMaria (?:will|'ll) bring\b/i,/paperwork/i],
   [/\byou sent\b/i,/signed papers/i,/\bTuesday\b/i,/\bAlex\b/i,/roofer.{0,10}report/i,/before closing/i],
-  [/customer.*vacation/i,/\bMonday\b/i,/one.week|\b1.week\b/i,/extension/i],
+  [/customer.*vacation/i,/\bMonday\b/i,/one.week|\b1.week\b/i,/extension/i, /\byou (?:said|need)\b|\byour team needs\b/i],
   [/\byou like Oreo cookies\b/i,/\byou(?:'ll| will)\s+call\b/i,/\b(?:five|5)\b/i,/\btomorrow\b/i],
 ];
 const endings=['No thanks.','No.','That’s all.','Nothing else.','That covers it.'];
