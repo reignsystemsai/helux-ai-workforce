@@ -127,6 +127,6 @@ function createConversation({interpret,say,finish,note,confirmMessage,listen=()=
     unclear(source);
     return decision;
   }
-  return {heard,relayPlayed,speechStarted,speechStopped,noTranscript,stage:()=>stage,waitingForContinuation:()=>!!partial,dispose(){clearReaction();clearContinuation();}};
+  return {heard,relayPlayed,beginClosing(source){stage='reaction';closeQuestion(source);},speechStarted,speechStopped,noTranscript,stage:()=>stage,waitingForContinuation:()=>!!partial,dispose(){clearReaction();clearContinuation();}};
 }
 module.exports={createConversation,silenceCheck,SILENCE_MS,messageLanguage,REACTION_WAIT_MS,CONTINUATION_WAIT_MS};

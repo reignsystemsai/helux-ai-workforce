@@ -1,6 +1,8 @@
 'use strict';
 
 const express = require('express');
+const {ownerPhone,opening:lenderOpening,brief:lenderBrief,clips:lenderClips,lenderSummary,createLenderRoleplay}=require('./lender-roleplay');
+const { runLenderPractice }=require('./lender-practice');
 const { runReplyTiming } = require('../reply-timing-practice');
 const http = require('node:http');
 const { createHmac, randomUUID, timingSafeEqual } = require('node:crypto');
@@ -77,8 +79,8 @@ const spanish = {
   acknowledged:"Se lo diré a Doug.",
 };
 
-function prepareAudioFor(message,language) {
-  const lines={...(language==='Spanish'?spanish:english),message};
+function prepareAudioFor(message,language,roleplay=false) {
+  const lines={...(language==='Spanish'?spanish:english),message,...(roleplay?lenderClips:{})};
   return Promise.all(Object.entries(lines).map(async ([name,line]) =>
     [name,{line,audio:await prepareSpeech(line,{...speech,language})}])).then(Object.fromEntries);
 }
@@ -136,7 +138,13 @@ app.post('/calls',async(req,res)=>{
     await storage();
     const checks=await initializePractice();
     if(checks.length!==PRACTICE_COUNT||checks.some(check=>!check.pass))return res.status(503).json({error:'Personal v2 practice gate has not passed'});
-    const payload={to,message,language:messageLanguage(message)};
+    const lenderRoleplay=to===ownerPhone&&message===lenderBrief;
+    if(message.startsWith(lenderOpening)&&!lenderRoleplay)return res.status(422).json({error:'Incomplete or unapproved lender role-play brief'});
+    if(lenderRoleplay){
+      const cases=await initializeLenderPractice();
+      if(cases.length!==5||cases.some(item=>!item.pass))return res.status(503).json({error:'Lender practice gate has not passed'});
+    }
+    const payload={to,message:lenderRoleplay?lenderOpening:message,language:messageLanguage(message),...(lenderRoleplay?{lenderRoleplay:true}:{})};
     const inserted=await pool.query('insert into daisy_personal_v2_calls(id,token,payload) values($1,$2,$3) on conflict(id) do nothing returning *',[id,randomUUID(),payload]);
     if(!inserted.rowCount){
       const previous=await read(id);
@@ -148,7 +156,7 @@ app.post('/calls',async(req,res)=>{
       return res.status(403).json({error:'Call blocked by existing outbound requirements'});
     }
     let audio;
-    try{audio=await prepareAudioFor(payload.message,payload.language);}catch{
+    try{audio=await prepareAudioFor(payload.message,payload.language,payload.lenderRoleplay);}catch{
       await pool.query("update daisy_personal_v2_calls set state='failed' where id=$1",[id]);
       return res.status(502).json({error:'Approved call audio could not be prepared. No number was dialed.'});
     }
@@ -183,13 +191,13 @@ async function report(id){
     if(!row?.sid||row.synced||!terminal.has(row.state)||live.has(id))return;
     const notes=Array.isArray(row.result.messages_for_doug)?row.result.messages_for_doug.slice(0,4):[];
     const callerWords=row.transcript.filter(turn=>turn.role==='client').map(turn=>turn.text);
-    const bullets=[
+    const bullets=row.payload.lenderRoleplay?lenderSummary(row.result.lender_answers||[],notes):[
       'Message delivered: '+(row.result.brief_playback_confirmed_at?'YES':'NO'),
       'What they said: '+(notes.join(' ')||callerWords.join(' ')||'Nothing to pass along.'),
       'Sent: None.',
     ];
     const body=JSON.stringify({action_id:row.id,call_sid:row.sid,status:row.state,transcript:row.transcript,
-      result:{...row.result,summary_source:'daisy_personal_v2_call',summary_bullets:bullets,summary:bullets.join(' ')},provider_updated_at:row.updated_at});
+      result:{...row.result,summary_source:row.payload.lenderRoleplay?'daisy_lender_roleplay':'daisy_personal_v2_call',summary_bullets:bullets,summary:bullets.join(' ')},provider_updated_at:row.updated_at});
     const stamp=String(Date.now());
     const signature=createHmac('sha256',key).update(stamp+'.'+body).digest('hex');
     const response=await fetch(functions+'manager-daisy-call-result',{method:'POST',
@@ -241,7 +249,7 @@ sockets.on('connection',(socket,_req,simulation)=>{
   let greetingTimer, readinessTimer, idle, hangupSafety, openingMark, callerSpeaking=false;
   let answerQueue=Promise.resolve(), processing=0;
   const speechTurns=new Map();
-  const transcript=[], replyTiming=[], notes=[], buffered=[];
+  const transcript=[], replyTiming=[], notes=[], buffered=[], lenderAnswers=[];
   let messageMark, resultWrites=Promise.resolve();
   const silence=silenceCheck({speak:()=>{if(!callerSpeaking&&!processing&&!activeMark)tell(['silence']);}});
   function armSilence(){if(firstAudio&&!closed&&!finishing&&!callerSpeaking&&!activeMark&&!activePlayback&&!processing&&
@@ -398,7 +406,10 @@ sockets.on('connection',(socket,_req,simulation)=>{
           if(!saved||!equal(saved.token,custom.token)||saved.sid!==event.start.callSid)return socket.close(1008);
           row=saved;streamSid=event.start.streamSid;live.set(row.id,socket);
         }
-        conversation=createConversation({
+        const configure=row.payload.lenderRoleplay?createLenderRoleplay:createConversation;
+        conversation=configure({
+          createClosing:createConversation,
+          answer:(index,value)=>{lenderAnswers[index]=value;write({lender_answers:lenderAnswers});},
           interpret:input=>classifyAnswer({...input,apiKey}),
           say:tell,finish,listen:()=>!closed&&!finishing,
           confirmMessage:async(_text,decision)=>{
@@ -445,8 +456,20 @@ server.on('upgrade',(req,socket,head)=>{
   if(req.url!=='/media'){socket.destroy();return;}
   sockets.handleUpgrade(req,socket,head,ws=>sockets.emit('connection',ws,req));
 });
+let lenderPractice;
+function initializeLenderPractice(){
+  if(!lenderPractice)lenderPractice=(async()=>{
+    await pool.query('create table if not exists daisy_lender_practice_results (revision text primary key, results jsonb not null)');
+    const prior=await pool.query('select results from daisy_lender_practice_results where revision=$1',[practiceRevision]);
+    if(prior.rows[0])return prior.rows[0].results;
+    const result=await runLenderPractice(input=>classifyAnswer({...input,apiKey}));
+    await pool.query('insert into daisy_lender_practice_results values($1,$2) on conflict do nothing',[practiceRevision,JSON.stringify(result)]);
+    return result;
+  })().catch(error=>{lenderPractice=null;throw error;});
+  return lenderPractice;
+}
 if(require.main===module)server.listen(Number(process.env.PORT)||10000,'0.0.0.0',()=>{
-  if(process.env.RENDER_GIT_COMMIT)void initializeReplyTiming().catch(error=>console.error('personal reply timing practice failed',error.message));
+  if(process.env.RENDER_GIT_COMMIT)void initializeLenderPractice().catch(error=>console.error('Lender practice failed',error.message));
   if(process.env.RENDER_GIT_COMMIT)void initializePractice().catch(error=>console.error('Personal v2 practice failed',error.message));
 });
 module.exports={createConversation};
