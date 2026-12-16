@@ -6,6 +6,7 @@ const { createHmac, randomUUID, timingSafeEqual } = require('node:crypto');
 const { Pool } = require('pg');
 const twilio = require('twilio');
 const WebSocket = require('ws');
+const { repeatBack } = require('../repeat-back');
 const { prepareSpeech } = require('../personal-call-audio');
 const { createConversation, silenceCheck, SILENCE_MS, RECEIPT_WAIT_MS } = require('./conversation');
 const { classifyAnswer } = require('./classify-answer');
@@ -414,7 +415,15 @@ sockets.on('connection',socket=>{
         row=saved;streamSid=event.start.streamSid;live.set(row.id,socket);
         conversation=createConversation({
           interpret:input=>classifyAnswer({...input,apiKey}),
-          say:tell,send:sendText,prepareNumber,finish,listen:()=>!closed&&!finishing,
+          say:tell,send:sendText,prepareNumber,finish,
+          confirmMessage:async answer=>{
+            const confirmation=repeatBack(answer.short_message);
+            if(!confirmation)return null;
+            const line=confirmation+" "+fixed.goodbye;
+            const audio=await prepareSpeech(line,speechOptions);
+            return {line,audio};
+          },
+          listen:()=>!closed&&!finishing,
           receipt:value=>{if(textResult){textResult={...textResult,received:value};write({personal_vault_text:textResult});}},
           note:value=>notes.push(value),
         });

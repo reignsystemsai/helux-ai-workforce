@@ -13,7 +13,7 @@ function correctedUsNumber(text) {
   return '+' + (digits.length === 10 ? '1' + digits : digits);
 }
 
-function createConversation({ interpret, say, send, receipt, note, finish, prepareNumber, listen = () => true }) {
+function createConversation({ interpret, say, send, receipt, note, finish, prepareNumber, confirmMessage=async()=>null, listen = () => true }) {
   let stage = 'confirm';
   let clarifying = false;
   let afterPresence = false;
@@ -100,7 +100,8 @@ function createConversation({ interpret, say, send, receipt, note, finish, prepa
         CALL_BACK:'noteCallBack', DOCUMENTS:'noteDocuments', APPOINTMENT:'noteAppointment',
         QUESTION:'noteQuestion', THANKS:'noteThanks',
       }[answer.note_kind] || 'messageGoodbye';
-      finish('Additional message recorded', source, confirmation);
+      const spoken=await confirmMessage(answer).catch(()=>null);
+      if(listen())finish('Additional message recorded',source,spoken||confirmation);
       return answer;
     }
     if (answer.answer === 'OTHER-QUESTION' || answer.answer === 'UNCLEAR') {
