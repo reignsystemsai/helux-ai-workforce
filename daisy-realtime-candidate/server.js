@@ -25,7 +25,7 @@ const consents=['Yes.','Correct.','Yeah, that’s right.','I agree with that.','
 const receipts=['I got it.','It came.','I don’t see it.','Yes, it arrived.','It still hasn’t arrived.'];
 const noteChecks=[
   [/(385[,\s]?000|385 thousand|three hundred eighty.five thousand)/i,/(two|2) conditions.*(?:still )?open/i,/\byou(?:'ll| will)\s+email\b/i,/\bDoug\b/i,/\btomorrow\b/i,/\b(?:five|5)(?:\s*p\.?m\.?)?\b/i],
-  [/\byou(?:'ll| will)\s+meet\b/i,/\bcaf[eé]\b/i,/\b(?:two|2)\b/i,/\bFriday\b/i,/\bMaria (?:will|'ll) bring\b/i,/paperwork/i],
+  [/\byou(?:'ll| will)\s+meet\b/i,/caf[eé]/i,/\b(?:two|2)\b/i,/\bFriday\b/i,/\bMaria (?:will|'ll) bring\b/i,/paperwork/i],
   [/\byou sent\b/i,/signed papers/i,/\bTuesday\b/i,/\bAlex\b/i,/roofer.{0,10}report/i,/before closing/i],
   [/customer.*vacation/i,/\bMonday\b/i,/one.week|\b1.week\b/i,/extension/i],
   [/\byou like Oreo cookies\b/i,/\byou(?:'ll| will)\s+call\b/i,/\b(?:five|5)\b/i,/\btomorrow\b/i],
@@ -72,7 +72,7 @@ async function practice(section,n){
   const clips=await Promise.all(expected.lines.map(async line=>voicedEnd(Buffer.from(await synth(line),'base64'))));
   const firstClip=await synth(intro), goodbyeClip=await synth(goodbye);
   const fixedAudio=Object.fromEntries(await Promise.all(Object.entries(fixed).map(async ([id,line])=>[id,await synth(line)])));
-  let ready=false, markCount=0, first, callerEnd, finished=false, approved=0, completed, playedGoodbye=false;
+  let ready=false, markCount=0, first, callerEnd, finished=false, approved=0, completed, playedGoodbye=false, finalScheduled=false;
   function measure(payload) {
     if(payload&&first===undefined&&callerEnd!==undefined){
       first=Math.round(performance.now()-callerEnd);
@@ -113,6 +113,7 @@ async function practice(section,n){
       if(event.reason==='close')completed=event;
     },
     finishAfterPlayback(){
+      finalScheduled=true;
       measure(goodbyeClip);
       markCount++;
       dialogue.push({role:'daisy',text:goodbye});
@@ -146,7 +147,7 @@ async function practice(section,n){
       }
       await until(()=>markCount>previous||finished||errors.length,'reply audio and end');
       if(errors.length)throw Error(errors[0]);
-      if(finished)break;
+      if(finalScheduled||finished)break;
     }
     await until(()=>finished,'goodbye playback',14000);
     const spoken=dialogue.filter(line=>line.role==='daisy').map(line=>line.text);
