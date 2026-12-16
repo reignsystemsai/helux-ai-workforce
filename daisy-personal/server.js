@@ -99,7 +99,14 @@ function initializePractice(){
     const existing=(await pool.query('select results from daisy_personal_v2_practice_results where revision=$1',[practiceRevision])).rows[0];
     if(existing?.results)return existing.results;
     await pool.query('insert into daisy_personal_v2_practice_results(revision) values($1) on conflict do nothing',[practiceRevision]);
-    const checks=await runPractice(input=>classifyAnswer({...input,apiKey}));
+    const checks=await runPractice(async input=>{
+      try{return await classifyAnswer({...input,apiKey});}
+      catch(error){
+        if(!/HTTP (?:429|5\d\d)|timeout|fetch failed|network/i.test(error.message))throw error;
+        await new Promise(resolve=>setTimeout(resolve,400));
+        return classifyAnswer({...input,apiKey});
+      }
+    });
     await pool.query('update daisy_personal_v2_practice_results set results=$2,updated_at=now() where revision=$1',[practiceRevision,JSON.stringify(checks)]);
     return checks;
   })().catch(error=>{practicePromise=null;throw error;});

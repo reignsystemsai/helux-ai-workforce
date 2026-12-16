@@ -84,7 +84,7 @@ async function runPractice(interpret){
     finally{call.dispose();}
   }
   const rows=[];
-  for(let offset=0;offset<cases.length;offset+=4)rows.push(...await Promise.all(cases.slice(offset,offset+4).map(run)));
+  for(let offset=0;offset<cases.length;offset+=2)rows.push(...await Promise.all(cases.slice(offset,offset+2).map(run)));
   return rows;
 }
 module.exports={runPractice};
