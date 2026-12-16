@@ -1,6 +1,6 @@
 'use strict';
 const express=require('express');
-const {createSession,goodbye}=require('./realtime');
+const {createSession,goodbye,closing,fixed}=require('./realtime');
 const {prepareSpeech}=require('../personal-call-audio');
 const {createGoodbyePlayback}=require('../goodbye-playback');
 const {setTimeout:delay}=require('node:timers/promises');
@@ -14,10 +14,22 @@ const revision=process.env.RENDER_GIT_COMMIT||'local';
 const pool=new Pool({connectionString:process.env.DATABASE_URL,max:2});
 const options={key,voice,language:'English'};
 const sections=['personal','email','text'];
-const shortNotes=['Tell Doug I love him.','Tell Doug I will see him at two.','Tell Doug I sent the papers.','Tell Doug thanks for his help.','Tell him I like Oreo cookies.'];
+const shortNotes=[
+  "Tell Doug the appraisal came in at three hundred eighty-five thousand dollars, two conditions are still open, and I'll email them over to Doug tomorrow at five.",
+  'Tell Doug I will meet him at the café at two on Friday, and Maria will bring the paperwork.',
+  'Tell Doug I sent the signed papers on Tuesday, but Alex still needs the roofer’s report before closing.',
+  'Tell Doug the customer is on vacation until Monday and we need a one-week extension.',
+  'Tell Doug I like Oreo cookies and I will call him at five p.m. tomorrow.',
+];
 const consents=['Yes.','Correct.','Yeah, that’s right.','I agree with that.','Absolutely.'];
 const receipts=['I got it.','It came.','I don’t see it.','Yes, it arrived.','It still hasn’t arrived.'];
-const noteChecks=[/you love (?:him|Doug)/i,/you(?:'ll| will) see (?:him|Doug) at (?:2|two)/i,/you sent (?:him |Doug )?the papers/i,/you (?:say thanks|thank (?:him|Doug))|thanks for his help/i,/you like Oreo cookies/i];
+const noteChecks=[
+  [/(385[,\s]?000|385 thousand|three hundred eighty.five thousand)/i,/(two|2) conditions.*(?:still )?open/i,/\byou(?:'ll| will)\s+email\b/i,/\bDoug\b/i,/\btomorrow\b/i,/\b(?:five|5)(?:\s*p\.?m\.?)?\b/i],
+  [/\byou(?:'ll| will)\s+meet\b/i,/\bcaf[eé]\b/i,/\b(?:two|2)\b/i,/\bFriday\b/i,/\bMaria (?:will|'ll) bring\b/i,/paperwork/i],
+  [/\byou sent\b/i,/signed papers/i,/\bTuesday\b/i,/\bAlex\b/i,/roofer.{0,10}report/i,/before closing/i],
+  [/customer.*vacation/i,/\bMonday\b/i,/one.week|\b1.week\b/i,/extension/i],
+  [/\byou like Oreo cookies\b/i,/\byou(?:'ll| will)\s+call\b/i,/\b(?:five|5)\b/i,/\btomorrow\b/i],
+];
 const endings=['No thanks.','No.','That’s all.','Nothing else.','That covers it.'];
 const cache=new Map();
 const results={};
@@ -59,6 +71,7 @@ async function practice(section,n){
   const intro=greeting(section);
   const clips=await Promise.all(expected.lines.map(async line=>voicedEnd(Buffer.from(await synth(line),'base64'))));
   const firstClip=await synth(intro), goodbyeClip=await synth(goodbye);
+  const fixedAudio=Object.fromEntries(await Promise.all(Object.entries(fixed).map(async ([id,line])=>[id,await synth(line)])));
   let ready=false, markCount=0, first, callerEnd, finished=false, approved=0, completed, playedGoodbye=false;
   function measure(payload) {
     if(payload&&first===undefined&&callerEnd!==undefined){
@@ -66,8 +79,12 @@ async function practice(section,n){
       timings.push(first);
     }
   }
+  let queuedAudioMs=0, goodbyeMarks=0;
   const playback=createGoodbyePlayback({
-    sendMark:name=>setImmediate(()=>playback.acknowledge(name)),
+    sendMark:name=>{
+      goodbyeMarks++;
+      setTimeout(()=>playback.acknowledge(name),queuedAudioMs).unref();
+    },
     onPlayed:()=>{playedGoodbye=true;finished=true;},
   });
   const session=createSession({
@@ -76,21 +93,30 @@ async function practice(section,n){
     ready:()=>{ready=true;},
     error:err=>errors.push(err.message),
     media(event){
-      if(event.event==='media')measure(event.media.payload);
-      if(event.event==='mark')markCount++;
+      if(event.event==='media'){
+        measure(event.media.payload);
+        queuedAudioMs+=Buffer.from(event.media.payload,'base64').length/8;
+      }
+      if(event.event==='clear')queuedAudioMs=0;
+    },
+    playFixed(name,line){
+      measure(fixedAudio[name]);
+      dialogue.push({role:'daisy',text:line});
+      markCount++;
     },
     async sendApproved(){
       if(timings.length>1||approved)return {accepted:false};
       approved++;return {accepted:true,providerId:'simulated-'+section+'-'+n};
     },
     save(event){
-      if(event.daisy)dialogue.push(event.daisy);
+      if(event.daisy)dialogue.push({role:'daisy',text:event.daisy});
       if(event.reason==='close')completed=event;
     },
     finishAfterPlayback(){
       measure(goodbyeClip);
       markCount++;
-      dialogue.push(goodbye);
+      dialogue.push({role:'daisy',text:goodbye});
+      queuedAudioMs+=Buffer.from(goodbyeClip,'base64').length/8;
       playback.begin(1);
       playback.audio();
       playback.complete('completed');
@@ -101,9 +127,11 @@ async function practice(section,n){
     if(errors.length)throw Error(errors[0]);
     await delay(1500);
     if(!firstClip.length)throw Error('Greeting clip missing');
-    dialogue.push(intro);
+    dialogue.push({role:'daisy',text:intro});
     session.openingPlayed();
-    for(const audio of clips){
+    for(const [index,audio] of clips.entries()){
+      queuedAudioMs=0;
+      dialogue.push({role:'caller',text:expected.lines[index]});
       const previous=markCount;
       first=undefined;callerEnd=undefined;
       for(let offset=0;offset<audio.length;offset+=160){
@@ -120,14 +148,18 @@ async function practice(section,n){
       if(errors.length)throw Error(errors[0]);
       if(finished)break;
     }
-    await until(()=>finished,'goodbye playback');
-    const spokenConfirmation=dialogue.slice(1,-1).find(line=>/tell Doug|let Doug know|pass.*along|diré a Doug/i.test(line));
-    const spokenClosing=dialogue.filter(line=>/anything else.*share with Doug/i.test(line)).length;
+    await until(()=>finished,'goodbye playback',14000);
+    const spoken=dialogue.filter(line=>line.role==='daisy').map(line=>line.text);
+    const normalized=text=>text.replace(/[’‘]/g,"'").replace(/\s+/g,' ').trim();
+    const repeat=spoken[spoken.length-2]||'';
+    const spokenClosing=spoken.filter(line=>normalized(line)===closing).length;
+    const goodbyeCount=spoken.filter(line=>/\bbye\b|goodbye/i.test(line)).length;
+    const notePass=!expected.expectNote||!!completed?.note&&noteChecks[n%5].every(check=>check.test(normalized(repeat)));
     const pass=timings.length===expected.lines.length&&spokenClosing===1&&
       approved===Number(expected.expectSend)&&
       (!expected.expectReceipt||expected.expectReceipt===completed?.receipt)&&
-      (!expected.expectNote||!!completed?.note&&!!spokenConfirmation&&noteChecks[n%5].test(spokenConfirmation))&&playedGoodbye;
-    return {run:n+1,pass,turns_ms:timings,approved,receipt:completed?.receipt,note:completed?.note,dialogue,...(!pass?{expected}:{})};
+      notePass&&playedGoodbye&&goodbyeCount===1&&goodbyeMarks===1&&spoken.at(-1)===goodbye;
+    return {run:n+1,pass,turns_ms:timings,approved,receipt:completed?.receipt,note:completed?.note,dialogue,checks:{spokenClosing,goodbyeCount,goodbyeMarks,notePass,playedGoodbye},...(!pass?{expected}:{})};
   }catch(error){
     return {run:n+1,pass:false,turns_ms:timings,approved,error:error.message,dialogue,expected};
   }finally{playback.invalidate();session.close();}

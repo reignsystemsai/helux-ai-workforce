@@ -4,7 +4,7 @@ const {createSession}=require('./realtime');
 const {createGoodbyePlayback}=require('../goodbye-playback');
 
 function bridgeAuthorizedTwilio({
-  socket,streamSid,answeredAt,section,brief,greetingAudio,goodbyeAudio,key,model,voice,
+  socket,streamSid,answeredAt,section,brief,greetingAudio,goodbyeAudio,fixedAudio,key,model,voice,
   sendApproved,save,reportError,hangup,
 }){
   if(!streamSid||!Number.isFinite(answeredAt)||!greetingAudio||!goodbyeAudio)throw Error('Authorized stream and prepared audio required');
@@ -23,6 +23,12 @@ function bridgeAuthorizedTwilio({
     },
     error:reportError,
     media:send,
+    playFixed(name,line){
+      const clip=fixedAudio?.[name];
+      if(!clip){reportError(Error('Prepared fixed clip missing: '+name));return;}
+      media(clip);
+      queueMicrotask(()=>save?.({daisy:line}));
+    },
     finishAfterPlayback(){
       if(ended||ending)return;
       ending=true;
