@@ -6,11 +6,11 @@ const { createHmac, randomUUID, timingSafeEqual } = require('node:crypto');
 const { Pool } = require('pg');
 const twilio = require('twilio');
 const WebSocket = require('ws');
-const { repeatBack } = require('../repeat-back');
+const { personalRepeatBack } = require('./repeat-back');
 const { prepareSpeech } = require('../personal-call-audio');
 const { createConversation, silenceCheck, messageLanguage } = require('./conversation');
 const { classifyAnswer } = require('./classify-answer');
-const { runPractice } = require('./practice');
+const { runPractice, PRACTICE_COUNT } = require('./practice');
 const { createGoodbyePlayback } = require('../goodbye-playback');
 const { authorizeLiveOutbound } = require('../outbound-dispatch-gate');
 
@@ -133,7 +133,7 @@ app.post('/calls',async(req,res)=>{
   try{
     await storage();
     const checks=await initializePractice();
-    if(checks.length!==20||checks.some(check=>!check.pass))return res.status(503).json({error:'Personal v2 practice gate has not passed'});
+    if(checks.length!==PRACTICE_COUNT||checks.some(check=>!check.pass))return res.status(503).json({error:'Personal v2 practice gate has not passed'});
     const payload={to,message,language:messageLanguage(message)};
     const inserted=await pool.query('insert into daisy_personal_v2_calls(id,token,payload) values($1,$2,$3) on conflict(id) do nothing returning *',[id,randomUUID(),payload]);
     if(!inserted.rowCount){
@@ -339,7 +339,7 @@ sockets.on('connection',socket=>{
           interpret:input=>classifyAnswer({...input,apiKey}),
           say:tell,finish,listen:()=>!closed&&!finishing,
           confirmMessage:async(_text,decision)=>{
-            const line=repeatBack(decision.short_message,row.payload.language);
+            const line=personalRepeatBack(decision.short_message,row.payload.language);
             if(!line)return row.audio.acknowledged;
             return {line,audio:await prepareSpeech(line,{...speech,language:row.payload.language})};
           },
