@@ -11,9 +11,9 @@ services:
     autoDeployTrigger: commit
     envVars:
       - key: DAISY_PERSONAL_V2_LIVE
-        value: 'false'
-      - key: DAISY_PERSONAL_V2_OWNER_ONLY
         value: 'true'
+      - key: DAISY_PERSONAL_V2_OWNER_ONLY
+        value: 'false'
       - key: DATABASE_URL
         fromService:
           name: helux-ai-workforce
