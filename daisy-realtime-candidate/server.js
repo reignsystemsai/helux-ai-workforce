@@ -17,6 +17,7 @@ const sections=['personal','email','text'];
 const shortNotes=['Tell Doug I love him.','Tell Doug I will see him at two.','Tell Doug I sent the papers.','Tell Doug thanks for his help.','Tell him I like Oreo cookies.'];
 const consents=['Yes.','Correct.','Yeah, that’s right.','I agree with that.','Absolutely.'];
 const receipts=['I got it.','It came.','I don’t see it.','Yes, it arrived.','It still hasn’t arrived.'];
+const noteChecks=[/you love (?:him|Doug)/i,/you(?:'ll| will) see (?:him|Doug) at (?:2|two)/i,/you sent (?:him |Doug )?the papers/i,/you (?:say thanks|thank (?:him|Doug))|thanks for his help/i,/you like Oreo cookies/i];
 const endings=['No thanks.','No.','That’s all.','Nothing else.','That covers it.'];
 const cache=new Map();
 const results={};
@@ -120,10 +121,12 @@ async function practice(section,n){
       if(finished)break;
     }
     await until(()=>finished,'goodbye playback');
-    const pass=timings.length===expected.lines.length&&
+    const spokenConfirmation=dialogue.slice(1,-1).find(line=>/tell Doug|let Doug know|pass.*along|diré a Doug/i.test(line));
+    const spokenClosing=dialogue.filter(line=>/anything else.*share with Doug/i.test(line)).length;
+    const pass=timings.length===expected.lines.length&&spokenClosing===1&&
       approved===Number(expected.expectSend)&&
       (!expected.expectReceipt||expected.expectReceipt===completed?.receipt)&&
-      (!expected.expectNote||!!completed?.note)&&playedGoodbye;
+      (!expected.expectNote||!!completed?.note&&!!spokenConfirmation&&noteChecks[n%5].test(spokenConfirmation))&&playedGoodbye;
     return {run:n+1,pass,turns_ms:timings,approved,receipt:completed?.receipt,note:completed?.note,dialogue,...(!pass?{expected}:{})};
   }catch(error){
     return {run:n+1,pass:false,turns_ms:timings,approved,error:error.message,dialogue,expected};
