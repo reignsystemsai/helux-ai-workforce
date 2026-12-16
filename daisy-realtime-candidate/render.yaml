@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: daisy-realtime-candidate
+    runtime: node
+    region: virginia
+    plan: free
+    branch: build/daisy-realtime-candidate
+    buildCommand: npm install
+    startCommand: node daisy-realtime-candidate/server.js
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: DATABASE_URL
+        fromService:
+          name: helux-ai-workforce
+          type: web
+          envVarKey: DATABASE_URL
+      - key: OPENAI_API_KEY
+        fromService:
+          name: helux-ai-workforce
+          type: web
+          envVarKey: OPENAI_API_KEY
+      - key: OPENAI_VOICE
+        fromService:
+          name: helux-ai-workforce
+          type: web
+          envVarKey: OPENAI_VOICE
