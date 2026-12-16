@@ -99,7 +99,7 @@ async function runReplyTiming({section,fixture,attach,synthesize}){
     const state={markCount:0,markPrefix:section+'-playback-'};
     const {socket,inject,close}=capturePlayback(turns,state);
     const sendMedia=chunk=>inject({event:'media',media:{payload:chunk.toString('base64')}});
-    const simulation={fixture,ready:false,hangup:()=>{ended=true;close();}};
+    const simulation={fixture,ready:false,transcript:[],hangup:()=>{ended=true;close();}};
     attach(socket,simulation);
     try{
       inject({event:'start',start:{streamSid:'synthetic-reply-timing',customParameters:{}}});
@@ -122,7 +122,7 @@ async function runReplyTiming({section,fixture,attach,synthesize}){
       await waitUntil(()=>ended,'goodbye playback');
       return {run:index+1,turns_ms:turns,expected:lines.length,pass:turns.length===lines.length};
     }catch(error){
-      return {run:index+1,turns_ms:turns,expected:lines.length,pass:false,error:error.message};
+      return {run:index+1,turns_ms:turns,expected:lines.length,pass:false,error:error.message,transcript:simulation.transcript};
     }finally{close();}
   }
   const rows=[];

@@ -236,7 +236,7 @@ sockets.on('connection',(socket,_req,simulation)=>{
     resultWrites=resultWrites.then(()=>pool.query('update daisy_email_calls set transcript=$2,result=result||$3,updated_at=now() where id=$1',
       [row.id,JSON.stringify(transcript),JSON.stringify(patch||{})])).catch(error=>console.error('EMAIL transcript update',row.id,error.code||error.name));
   };
-  const log=(role,text)=>{transcript.push({role,text,at:new Date().toISOString()});write();};
+  const log=(role,text)=>{transcript.push({role,text,at:new Date().toISOString()});if(simulation)simulation.transcript.push({role,text});write();};
   const viaTwilio=message=>{if(socket.readyState===WebSocket.OPEN)socket.send(JSON.stringify({...message,streamSid}));};
   const viaAI=message=>{if(ai?.readyState===WebSocket.OPEN)ai.send(JSON.stringify(message));};
   const hangingUp=()=>simulation?Promise.resolve(simulation.hangup()):phone.calls(row.sid).update({status:'completed'}).catch(()=>{});
@@ -442,7 +442,7 @@ server.on('upgrade',(req,socket,head)=>{
   sockets.handleUpgrade(req,socket,head,ws=>sockets.emit('connection',ws,req));
 });
 if(require.main===module)server.listen(Number(process.env.PORT)||10000,'0.0.0.0',()=>{
-  if(process.env.RENDER_GIT_COMMIT)void initializeReplyTiming().catch(error=>console.error('email reply timing practice failed',error.message));
-  if(process.env.RENDER_GIT_COMMIT)void initializePractice().catch(error=>console.error('EMAIL practice failed',error.message));
+  if(process.env.RENDER_GIT_COMMIT)void initializePractice().then(initializeReplyTiming)
+    .catch(error=>console.error('EMAIL practice failed',error.message));
 });
 module.exports={createConversation};
