@@ -68,6 +68,9 @@ function createConversation({interpret,say,finish,note,confirmMessage,listen=()=
     else if(stage==='opening'&&!speaking&&listen())say(['message'],null);
     else armReaction();
   }
+  function turnShape(text){
+    return text.toLowerCase().replace(/[\s,.!?…]+/gu,' ').trim();
+  }
   async function heard(raw,source){
     const part=String(raw||'').trim();
     if(!part||stage==='done'||!listen())return {ignored:true};
@@ -76,6 +79,18 @@ function createConversation({interpret,say,finish,note,confirmMessage,listen=()=
     const text=[partial,part].filter(Boolean).join(' ');
     partial='';
     const current=source?.generation??generation;
+    const shape=turnShape(text);
+    if(speaking||generation!==current||
+      /^(?:(?:um+|uh+|well) )?(?:how about|tell him|tell doug|i was going to|i wanted to)$/.test(shape)||
+      /^(?:um+|uh+|well)$/.test(shape)){
+      hold(text,source);
+      return {ignored:true};
+    }
+    if(/^o+k(?:ay)?$/.test(shape)){
+      if(stage==='reaction')closeQuestion(source);
+      else if(stage==='opening')say(['message'],source);
+      return {ignored:true};
+    }
     let decision;
     try{decision=await interpret({stage:stage==='opening'?'reaction':stage,text});}
     catch{
