@@ -31,7 +31,7 @@ async function classifyAnswer({stage,text,apiKey,fetcher=fetch}){
         'Distinguish negative facts from uncertainty: “I cannot tell if it arrived”, “I am still unsure”, and “I cannot determine that” are UNCLEAR, even though the words contain a negation. NO requires an assertion the address is wrong, the message has not arrived, or there is nothing else to share, according to the pending question. Never promote lack of knowledge to a negative fact.',
         'Connection checks such as Hello? set checking_connection. Set terminate only for clear intent to end or stop the call.',
         'Set explicit_receipt only when the words themselves say whether the email arrived or was received, such as “I got it”, “it came” or “I don’t see it yet”. A bare yes or no is not explicit receipt.',
-        'For a substantive message, set short_message to a faithful phrase of at most eight words that preserves the concrete details, otherwise use an empty string. Never include contact details.',
+        'For a substantive message, write short_message as a natural clause Daisy can say directly to the caller after ‘Got it, ’. Use second person for the caller, such as ‘you like Oreo cookies’ for ‘Tell him I like Oreo cookies’. Keep concrete details in at most eight words, omit the final punctuation, and preserve names and the caller’s language. Use an empty string when there is no note or it would include contact information.',
         'Set message_for_doug only for substantive information to relay in closing or message stage. A contact information placeholder means the app has redacted private contact details and will evaluate those locally. Never infer the details.',
       ].join(' '),
       input:JSON.stringify({question_type:stage,latest_reply:reply}),

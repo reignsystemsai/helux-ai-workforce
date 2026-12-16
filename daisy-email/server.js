@@ -6,6 +6,7 @@ const { createHmac, randomUUID, timingSafeEqual } = require('node:crypto');
 const { Pool } = require('pg');
 const twilio = require('twilio');
 const WebSocket = require('ws');
+const { repeatBack } = require('../repeat-back');
 const { prepareSpeech, spellEmail } = require('../personal-call-audio');
 const { createConversation, silenceCheck, SILENCE_MS, RECEIPT_SILENCE_MS } = require('./conversation');
 const { classifyAnswer } = require('./classify-answer');
@@ -333,8 +334,8 @@ sockets.on('connection',socket=>{
           },
           readbackPlayed:clip=>playedReadbacks.get(clip),
           confirmMessage:async(_text,decision)=>{
-            if(!decision.short_message)return row.audio.acknowledged;
-            const line='Got it, '+decision.short_message+'.';
+            const line=repeatBack(decision.short_message);
+            if(!line)return row.audio.acknowledged;
             return {line,audio:await prepareSpeech(line,speech)};
           },listen:()=>!closed&&!finishing,
           receipt:value=>{if(emailResult){emailResult={...emailResult,received:value};write({personal_vault_email:emailResult});}},
