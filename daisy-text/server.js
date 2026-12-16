@@ -1,12 +1,14 @@
 'use strict';
 
 const express = require('express');
+const { runReplyTiming } = require('../reply-timing-practice');
 const http = require('node:http');
 const { createHmac, randomUUID, timingSafeEqual } = require('node:crypto');
 const { Pool } = require('pg');
 const twilio = require('twilio');
 const WebSocket = require('ws');
 const { repeatBack } = require('../repeat-back');
+const { speechClip, sendClip, runBackground } = require('../stream-reply-audio');
 const { prepareSpeech } = require('../personal-call-audio');
 const { createConversation, silenceCheck, SILENCE_MS, RECEIPT_WAIT_MS } = require('./conversation');
 const { classifyAnswer } = require('./classify-answer');
@@ -282,61 +284,120 @@ setInterval(async()=>{
   }catch{}
 },7000).unref();
 
-sockets.on('connection',socket=>{
+async function initializeReplyTiming(){
+  await pool.query('create table if not exists daisy_reply_timing_practice (section text, revision text, results jsonb, primary key(section,revision))');
+  const existing=await pool.query('select results from daisy_reply_timing_practice where section=$1 and revision=$2',['text',practiceRevision]);
+  if(existing.rows.length)return;
+  const payload={to:'+12025550123',message:{label:'the PREPHUB sign-in link'},brief:{item:'prephub-sign-in'}};
+  const audio=await prepareAudioFor(payload.message.label);
+  const results=await runReplyTiming({
+    section:'text',fixture:{audio,payload},
+    attach:(socket,simulation)=>sockets.emit('connection',socket,undefined,simulation),
+    synthesize:line=>prepareSpeech(line,speechOptions),
+  });
+  await pool.query('insert into daisy_reply_timing_practice(section,revision,results) values($1,$2,$3) on conflict(section,revision) do update set results=excluded.results',
+    ['text',practiceRevision,JSON.stringify(results)]);
+}
+
+sockets.on('connection',(socket,_req,simulation)=>{
   let row, streamSid, ai, conversation, sessionReady=false, activeMark=null;
   let turn=0, markCounter=0, lastStop=null, voicedTurn=null, firstAudio=null, closed=false, finishing=false;
   let readinessTimer, openingTimer, idle, hangupSafety, queuedReply, callerSpeaking=false;
   let answerQueue=Promise.resolve(), processing=0;
+  const pendingSends=new Set();
   const speechTurns=new Map();
   const transcript=[], replyTiming=[], notes=[], buffered=[];
   let textResult=null, resultWrites=Promise.resolve();
   const silence=silenceCheck({speak:()=>{if(!callerSpeaking&&!processing&&!activeMark)tell(['silence']);}});
-  function armSilence(){if(firstAudio&&!closed&&!finishing&&!callerSpeaking&&!activeMark&&!processing)silence.arm(conversation.silenceDelay());}
+  function armSilence(){if(firstAudio&&!closed&&!finishing&&!callerSpeaking&&!activeMark&&!activePlayback&&!processing)silence.arm(conversation.silenceDelay());}
   const write=patch=>{
-    if(!row)return;
+    if(!row||simulation)return;
     resultWrites=resultWrites.then(()=>pool.query('update daisy_text_calls set transcript=$2,result=result||$3,updated_at=now() where id=$1',
       [row.id,JSON.stringify(transcript),JSON.stringify(patch||{})])).catch(error=>console.error('TEXT transcript update',row.id,error.code||error.name));
   };
   const log=(role,text)=>{transcript.push({role,text,at:new Date().toISOString()});write();};
   const viaTwilio=message=>{if(socket.readyState===WebSocket.OPEN)socket.send(JSON.stringify({...message,streamSid}));};
   const viaAI=message=>{if(ai?.readyState===WebSocket.OPEN)ai.send(JSON.stringify(message));};
-  const hangingUp=()=>phone.calls(row.sid).update({status:'completed'}).catch(()=>{});
+  const hangingUp=()=>simulation?Promise.resolve(simulation.hangup()):phone.calls(row.sid).update({status:'completed'}).catch(()=>{});
   const goodbye=createGoodbyePlayback({sendMark:name=>viaTwilio({event:'mark',mark:{name}}),
     onPlayed:async at=>{write({goodbye_playback_confirmed_at:new Date(at).toISOString(),goodbye_hangup_requested_at:new Date().toISOString()});await hangingUp();}});
   function idleTimer(){
     clearTimeout(idle);
     if(!closed&&!finishing)idle=setTimeout(()=>finish('Caller silent'),55000);
   }
-  function play(entries,source=lastStop) {
-    const clips=entries.map(x=>typeof x==='string'?row.audio[x]:x).filter(Boolean);
-    if(!clips.length||closed)return;
+  let activePlayback;
+  function cancelPlayback(){
+    activePlayback?.abort();
+    activePlayback=undefined;
+  }
+  async function play(entries,source=lastStop) {
+    if(closed)return false;
     silence.cancel();
-    if(!firstAudio){firstAudio=new Date().toISOString();const answerAt=row.result.answer_webhook_at;write({first_audio_to_stream_at:firstAudio,greeting_clock:'answer_webhook',...Number.isFinite(Date.parse(answerAt))?{answer_to_greeting_ms:Date.parse(firstAudio)-Date.parse(answerAt)}:{}});}
-    const at=Date.now();
-    if(source&&voicedTurn!==source.turn){
-      voicedTurn=source.turn;replyTiming.push({turn:source.turn,speech_stop_to_first_audio_ms:at-source.at});
+    const controller=new AbortController();
+    activePlayback=controller;
+    const send=payload=>viaTwilio({event:'media',media:{payload}});
+    function markFirstAudio(){
+      const at=Date.now();
+      if(!firstAudio){
+        firstAudio=new Date(at).toISOString();
+        const answerAt=Date.parse(row.result.answer_webhook_at);
+        write({first_audio_to_stream_at:firstAudio,greeting_clock:'answer_webhook',...(Number.isFinite(answerAt)?{answer_to_greeting_ms:at-answerAt}:{})});
+      }
+      if(source&&voicedTurn!==source.turn){
+        voicedTurn=source.turn;replyTiming.push({turn:source.turn,speech_stop_to_first_audio_ms:at-source.at});
+      }
     }
-    for(const clip of clips)viaTwilio({event:'media',media:{payload:clip.audio}});
-    log('daisy',clips.map(x=>x.line).join(' '));
+    const played=[];
+    for(const entry of entries){
+      if(controller.signal.aborted||closed)return false;
+      const clip=typeof entry==='string'?row.audio[entry]:entry;
+      if(!clip)continue;
+      if(clip.stream){
+        try{
+          if(!await sendClip(clip,{send,signal:controller.signal,onFirst:markFirstAudio}))return false;
+        }catch(error){
+          if(controller.signal.aborted||closed)return false;
+          console.error('TEXT streamed reply failed',row.id,error.name);
+          if(!clip.fallback)continue;
+          const fallback=row.audio[clip.fallback];
+          if(!fallback)continue;
+          markFirstAudio();
+          send(fallback.audio);
+          played.push(fallback);
+          continue;
+        }
+      }else{
+        markFirstAudio();
+        send(clip.audio);
+      }
+      if(controller.signal.aborted||closed)return false;
+      played.push(clip);
+
+    }
+    if(!played.length)return false;
+    log('daisy',played.map(clip=>clip.line).join(' '));
     activeMark='text-playback-'+(++markCounter);
+
     viaTwilio({event:'mark',mark:{name:activeMark}});
+    return true;
   }
   function tell(entries,source){
     if(finishing||closed)return;
     if(callerSpeaking){queuedReply={entries,source};return;}
-    play(entries,source);
+    void play(entries,source);
   }
   function finish(reason,source,goodbyeClip='goodbye'){
     if(finishing||closed)return;
     finishing=true;silence.cancel();clearTimeout(idle);
+    cancelPlayback();
     if(activeMark)viaTwilio({event:'clear'});
     activeMark=null;
     write({normal_end_requested:true,outcome:'completed',ending:reason,messages_for_doug:notes,personal_vault_text:textResult,
       stopped_reply_timing:replyTiming});
     goodbye.begin(++markCounter);
-    play([goodbyeClip],source);
-    goodbye.audio();
-    goodbye.complete('completed');
+    void play([goodbyeClip],source).then(played=>{
+      if(played&&!closed){goodbye.audio();goodbye.complete('completed');}
+    });
   }
   function prepareNumber(number){
     const digits=[...number.replace('+','')];
@@ -349,6 +410,7 @@ sockets.on('connection',socket=>{
   }
   async function sendText(corrected){
     const to=corrected||row.payload.to;
+    if(simulation){textResult={sid:'synthetic',to,received:false,status:'accepted'};return;}
     if(ownerSmokeOnly&&to!==testPhone)throw Error('This call cannot text a different number');
     if(!await eligibleToText(row.id,to,row.payload.brief))throw Error('SMS is no longer allowed');
     const claim=await pool.query(
@@ -385,13 +447,15 @@ sockets.on('connection',socket=>{
     ai.on('message',raw=>{
       try{
         const event=JSON.parse(raw);
-        if(event.type==='session.updated'){clearTimeout(readinessTimer);sessionReady=true;for(const payload of buffered.splice(0))viaAI({type:'input_audio_buffer.append',audio:payload});}
+        if(event.type==='session.updated'){clearTimeout(readinessTimer);sessionReady=true;if(simulation)simulation.ready=true;for(const payload of buffered.splice(0))viaAI({type:'input_audio_buffer.append',audio:payload});}
         if(event.type==='input_audio_buffer.speech_started'&&!finishing){
+          const wasPlaying=!!activePlayback;
+          cancelPlayback();
           callerSpeaking=true;silence.cancel();
-          if(activeMark){viaTwilio({event:'clear'});activeMark=null;}
+          if(activeMark||wasPlaying){viaTwilio({event:'clear'});activeMark=null;}
         }
         if(event.type==='input_audio_buffer.speech_stopped'&&!finishing){
-          callerSpeaking=false;lastStop={turn:++turn,at:Date.now()};
+          callerSpeaking=false;lastStop={turn:++turn,at:Date.now()-speechSilenceMs};
           if(event.item_id)speechTurns.set(event.item_id,lastStop);
           if(queuedReply){const next=queuedReply;queuedReply=null;tell(next.entries,next.source);}
           armSilence();
@@ -409,19 +473,24 @@ sockets.on('connection',socket=>{
       const event=JSON.parse(raw);
       if(event.event==='start'&&!row){
         const custom=event.start.customParameters||{};
-        if(!uuid.test(custom.id||''))return socket.close(1008);
-        const saved=await read(custom.id);
-        if(!enabled||!saved||!equal(saved.token,custom.token)||saved.sid!==event.start.callSid)return socket.close(1008);
-        row=saved;streamSid=event.start.streamSid;live.set(row.id,socket);
+        if(simulation){
+          row={id:randomUUID(),...simulation.fixture,result:{answer_webhook_at:new Date().toISOString()}};
+          streamSid=event.start.streamSid;
+        }else{
+          if(!uuid.test(custom.id||''))return socket.close(1008);
+          const saved=await read(custom.id);
+          if(!enabled||!saved||!equal(saved.token,custom.token)||saved.sid!==event.start.callSid)return socket.close(1008);
+          row=saved;streamSid=event.start.streamSid;live.set(row.id,socket);
+        }
         conversation=createConversation({
           interpret:input=>classifyAnswer({...input,apiKey}),
+          runSend:operation=>runBackground(pendingSends,operation),
           say:tell,send:sendText,prepareNumber,finish,
           confirmMessage:async answer=>{
             const confirmation=repeatBack(answer.short_message);
             if(!confirmation)return null;
             const line=confirmation+" "+fixed.goodbye;
-            const audio=await prepareSpeech(line,speechOptions);
-            return {line,audio};
+            return {...speechClip(line,speechOptions),fallback:'messageGoodbye'};
           },
           listen:()=>!closed&&!finishing,
           receipt:value=>{if(textResult){textResult={...textResult,received:value};write({personal_vault_text:textResult});}},
@@ -434,7 +503,7 @@ sockets.on('connection',socket=>{
         if(sessionReady)viaAI({type:'input_audio_buffer.append',audio:event.media.payload});
         else if(buffered.length<300)buffered.push(event.media.payload);
       }else if(event.event==='mark'&&row){
-        if(!finishing&&activeMark===event.mark.name){activeMark=null;armSilence();}
+        if(!finishing&&activeMark===event.mark.name){activeMark=null;activePlayback=undefined;armSilence();}
         if(finishing&&goodbye.acknowledge(event.mark.name)){
           hangupSafety=setTimeout(()=>{if(!closed)void hangingUp();},8000);
         }
@@ -442,10 +511,11 @@ sockets.on('connection',socket=>{
     }catch{socket.close(1008);}
   });
   socket.on('close',async()=>{
-    closed=true;silence.cancel();clearTimeout(idle);clearTimeout(hangupSafety);clearTimeout(readinessTimer);clearTimeout(openingTimer);
+    closed=true;cancelPlayback();silence.cancel();clearTimeout(idle);clearTimeout(hangupSafety);clearTimeout(readinessTimer);clearTimeout(openingTimer);
     goodbye.invalidate();ai?.close();
-    if(!row)return;
+    if(!row||simulation)return;
     await answerQueue;
+    await Promise.allSettled([...pendingSends]);
     write({stopped_reply_timing:replyTiming,messages_for_doug:notes,personal_vault_text:textResult});
     await resultWrites;live.delete(row.id);await report(row.id).catch(()=>{});
   });
@@ -456,6 +526,7 @@ server.on('upgrade',(req,socket,head)=>{
   sockets.handleUpgrade(req,socket,head,ws=>sockets.emit('connection',ws,req));
 });
 if(require.main===module)server.listen(Number(process.env.PORT)||10000,'0.0.0.0',()=>{
+  if(process.env.RENDER_GIT_COMMIT)void initializeReplyTiming().catch(error=>console.error('text reply timing practice failed',error.message));
   if(enabled){
     void prepareAudioFor(warmLabel).then(
       ()=>{audioPreparationStatus='ready';console.info('TEXT approved audio cache ready');},

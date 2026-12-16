@@ -13,7 +13,7 @@ function correctedUsNumber(text) {
   return '+' + (digits.length === 10 ? '1' + digits : digits);
 }
 
-function createConversation({ interpret, say, send, receipt, note, finish, prepareNumber, confirmMessage=async()=>null, listen = () => true }) {
+function createConversation({ interpret, say, send, receipt, note, finish, prepareNumber, confirmMessage=async()=>null,runSend=operation=>operation(), listen = () => true }) {
   let stage = 'confirm';
   let clarifying = false;
   let afterPresence = false;
@@ -117,8 +117,10 @@ function createConversation({ interpret, say, send, receipt, note, finish, prepa
       }
       if (answer.answer === 'YES') {
         enter('sending', 'working', source);
-        try { await send(corrected); if (listen()) enter('receipt', 'sent', source); }
-        catch { if (listen()) enter('closing', 'failed', source); }
+        await runSend(async()=>{
+          try { await send(corrected); if (listen()) enter('receipt','sent',source); }
+          catch { if (listen()) enter('closing','failed',source); }
+        });
         return answer;
       }
     }
