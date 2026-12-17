@@ -34,14 +34,23 @@ function address(value) {
 
 export const proofUrl = "https://dpahelpcenter.com/";
 const viewer = new URL("https://browser.invalid/");
-const publicPages = new Set((process.env.BROWSER_PUBLIC_PAGES ??
-  proofUrl + ",https://www.dpahelpcenter.com/").split(",").map(value => address(value.trim()).href));
-const origins = new Set([...publicPages].map(value => new URL(value).origin));
 
+// Any public HTTPS site may be opened. Private/internal addresses stay blocked in fetchPublic,
+// and form submissions still only go out through the YES-approved staged intake.
 export function checkPage(value) {
-  const url = address(value);
-  if (!publicPages.has(url.href)) throw new BrowserError("This page requires owner review.", 403);
-  return url;
+  return address(value);
+}
+
+async function fetchFollow(url, deadline) {
+  for (let redirects = 0; redirects <= 4; redirects += 1) {
+    const response = await fetchPublic(url, deadline);
+    if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
+      url = address(new URL(response.headers.location, url).href);
+      continue;
+    }
+    return response;
+  }
+  throw new BrowserError("Website exceeded the redirect limit.", 422);
 }
 
 async function fetchPublic(url, deadline, submission) {
@@ -174,7 +183,7 @@ export async function createPage(browser, { interactive = false, load = loadDocu
             contentType: document.mime,
             body: document.body,
             headers: {
-              "content-security-policy": (interactive ? "connect-src " + intakeUrl.origin + "; " : "") + "default-src 'none'; script-src 'unsafe-inline'; style-src https: 'unsafe-inline'; img-src https: data:; font-src https: data:; base-uri 'none'; form-action 'none'; frame-src 'none'; sandbox allow-scripts",
+              "content-security-policy": "default-src 'none'; connect-src https:; script-src https: 'unsafe-inline' 'unsafe-eval'; style-src https: 'unsafe-inline'; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; base-uri 'none'; form-action 'none'; frame-src 'none'; sandbox allow-scripts",
             },
           });
           return;
@@ -203,16 +212,19 @@ export async function createPage(browser, { interactive = false, load = loadDocu
         if (url.origin === viewer.origin && document) {
           url.hostname = document.url.hostname;
         }
+        // Read-only page loading: scripts, styles, images, fonts and data GETs from any public
+        // HTTPS host are brokered (private addresses blocked). Non-GET requests never leave.
         if (request.method() === "GET" && !request.isNavigationRequest() &&
-            ["stylesheet", "image", "font"].includes(request.resourceType()) &&
-            origins.has(url.origin) && (!url.search || /^\?v=[\w.-]+$/.test(url.search)) &&
-            /\.(?:css|png|jpe?g|webp|avif|gif|ico|svg|woff2?)$/i.test(url.pathname) && assets < 30) {
+            !["websocket", "eventsource", "manifest"].includes(request.resourceType()) && assets < 150) {
           assets += 1;
-          const response = await fetchPublic(address(url), Date.now() + 4_000);
-          if (response.statusCode === 200) {
-            await route.fulfill({ contentType: response.headers["content-type"], body: response.body });
-            return;
-          }
+          const response = await fetchFollow(address(url), Date.now() + 6_000);
+          await route.fulfill({
+            status: response.statusCode,
+            contentType: response.headers["content-type"],
+            headers: { "access-control-allow-origin": "*" },
+            body: response.body ?? "",
+          });
+          return;
         }
       } catch {
         // Page assets can fail independently of the document.

@@ -3,16 +3,17 @@ import { test } from "node:test";
 import { checkPage, proofUrl } from "./browser.mjs";
 import { operate, runAgent } from "./agent.mjs";
 
-test("restricts the default URL and redirects to explicitly reviewed HTTPS pages", () => {
+test("opens any public HTTPS site and blocks unsafe addresses", () => {
   assert.equal(checkPage(proofUrl).href, proofUrl);
   assert.equal(checkPage("https://www.dpahelpcenter.com/#overview").pathname, "/");
+  assert.equal(checkPage("https://other.example/page?x=1").hostname, "other.example");
+  assert.equal(checkPage("https://www.dpahelpcenter.com/manager").pathname, "/manager");
   for (const url of [
-    "https://www.dpahelpcenter.com/manager",
-    "https://www.dpahelpcenter.com/?logout=1",
     "http://dpahelpcenter.com/",
     "https://dpahelpcenter.com@localhost/",
     "https://169.254.169.254/",
-    "https://other.example/",
+    "https://localhost/",
+    "https://example.com:8443/",
   ]) assert.throws(() => checkPage(url));
 });
 
