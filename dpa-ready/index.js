@@ -1,0 +1,95 @@
+'use strict';
+// Daisy for 100% ready buyers. Its own module: it shares no script, stage or prompt with manager-calls.js.
+// Wording, tools and the contact lock live in the DPA Help Center "dpa-ready" function.
+// Two promises: she speaks as soon as the line opens, and she always hangs up.
+const {randomUUID,timingSafeEqual}=require('crypto'),{EventEmitter}=require('events'),twilio=require('twilio'),WebSocket=require('ws');
+const API='https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/dpa-ready',BASE='/api/v1/dpa-ready',FRAME=160;
+const same=(a,b)=>{const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||''));return x.length===y.length&&timingSafeEqual(x,y);};
+
+function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBaseUrl,fromNumber,heluxKey,openaiKey,voice='marin',model='gpt-realtime-2.1',fetcher=fetch,Socket=WebSocket}){
+ const calls=new Map(),media=new WebSocket.WebSocketServer({noServer:true}),base=String(publicBaseUrl).replace(/\/$/,'');
+ async function api(action,body){const r=await fetcher(API,{method:'POST',headers:{'Content-Type':'application/json','x-helux-key':heluxKey},body:JSON.stringify({action:'voice_'+action,...body}),signal:AbortSignal.timeout(12000)});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'Function answered '+r.status);return j;}
+ const realtime=()=>new Socket('wss://api.openai.com/v1/realtime?model='+encodeURIComponent(model),{headers:{Authorization:'Bearer '+openaiKey}});
+ const audio=(silence,threshold)=>({input:{format:{type:'audio/pcmu'},noise_reduction:{type:'near_field'},transcription:{model:'gpt-4o-transcribe'},turn_detection:{type:'server_vad',threshold,prefix_padding_ms:300,silence_duration_ms:silence,create_response:true,interrupt_response:true}},output:{format:{type:'audio/pcmu'},voice}});
+
+ // One Daisy. "line" is the phone (or the practice line): play(base64), clear(), mark(name), hangup().
+ function daisy(call,ctx){
+  const ai=realtime(),said=[],early=[],seen=new Set();let line=null,ready=false,open=false,active=false,ending=false,closed=false,turns=0,asked=0,stoppedAt=0,quiet,cap,poll,finish,itemId=null,sentMs=0,startedAt=0;
+  const lags=[],now=()=>new Date().toISOString(),send=e=>{if(ai.readyState===1)ai.send(JSON.stringify(e));};
+  const say=words=>send({type:'response.create',response:{instructions:words}});
+  const note=words=>{send({type:'conversation.item.create',item:{type:'message',role:'system',content:[{type:'input_text',text:words}]}});};
+  const hush=ms=>{clearTimeout(quiet);if(!closed&&!ending)quiet=setTimeout(nobody,ms);};
+  function nobody(){if(closed||ending||active)return hush(4000);if(call.waiting&&asked===0){asked++;say('Say only: "Take your time. I\'m right here." Then wait.');return hush(35000);}
+   if(asked++<(call.waiting?2:1)){say('Say only: "Are you still there?" Then wait.');return hush(9000);}
+   bye('Say only: "I\'ll let you go for now. Talk soon!"');}
+  function bye(words){ending=true;clearTimeout(quiet);clearInterval(poll);if(words)say(words);finish=setTimeout(hang,words?9000:6000);}
+  function hang(){if(closed)return;clearTimeout(finish);line?.hangup();}
+  async function tool(e){if(seen.has(e.call_id))return;seen.add(e.call_id);let args={},out;try{args=JSON.parse(e.arguments||'{}');}catch{}
+   if(e.name==='end_call'){ending=true;clearTimeout(quiet);clearInterval(poll);api('tool',{call_id:call.id,name:e.name,args}).catch(()=>{});said.push({role:'system',text:'end_call '+(args.outcome||''),at:now()});
+    // Her goodbye is in this same reply, or already played. Hang up the moment it finishes.
+    if(!active)line?.mark('bye');clearTimeout(finish);finish=setTimeout(hang,9000);return;}
+   try{out=await api('tool',{call_id:call.id,name:e.name,args});}catch(err){out={error:'That did not go through.'};console.error('DPA ready tool:',e.name,err.message);}
+   said.push({role:'system',text:e.name+' '+JSON.stringify(args)+' → '+JSON.stringify(out),at:now()});
+   if(e.name==='send_link'&&call.kind==='handoff'&&out.sent){call.waiting=true;watch();}
+   send({type:'conversation.item.create',item:{type:'function_call_output',call_id:e.call_id,output:JSON.stringify(out)}});if(!closed&&!ending)call.owe=true;if(!active&&call.owe){call.owe=false;send({type:'response.create'});}}
+  // While they choose a time, look every two seconds so she can confirm it herself.
+  function watch(){clearInterval(poll);let busy=false;poll=setInterval(async()=>{if(busy||closed||ending)return;busy=true;try{const b=await api('tool',{call_id:call.id,name:'check_booking',args:{}});if(b.booked){clearInterval(poll);call.waiting=false;said.push({role:'system',text:'They booked '+b.when,at:now()});note('THE SYSTEM SHOWS THE BOOKING: '+b.when+'. Confirm it now, thank them, say goodbye, then call end_call.');if(!active)send({type:'response.create'});else call.owe=true;}}catch{}busy=false;},2000);}
+  ai.on('open',()=>send({type:'session.update',session:{type:'realtime',model,output_modalities:['audio'],instructions:ctx.instructions,tools:ctx.tools,tool_choice:'auto',audio:audio(550,.6)}}));
+  ai.on('message',raw=>{let m;try{m=JSON.parse(raw);}catch{return;}
+   if(m.type==='session.updated'&&!ready){ready=true;say('Say exactly this and nothing else: "Hi, is this '+call.name+'?"');}
+   if(m.type==='response.created'){active=true;sentMs=0;startedAt=0;}
+   if(m.type==='response.output_audio.delta'){itemId=m.item_id;sentMs+=Buffer.byteLength(m.delta,'base64')/8;if(open){if(!startedAt){startedAt=Date.now();if(stoppedAt){lags.push(Date.now()-stoppedAt);stoppedAt=0;}}line.play(m.delta);}else early.push(m.delta);}
+   if(m.type==='input_audio_buffer.speech_started'){clearTimeout(quiet);asked=0;if(!ending){line?.clear();if(active&&itemId&&startedAt)send({type:'conversation.item.truncate',item_id:itemId,content_index:0,audio_end_ms:Math.max(0,Math.min(sentMs,Date.now()-startedAt))|0});}}
+   if(m.type==='input_audio_buffer.speech_stopped'){stoppedAt=Date.now();turns++;}
+   if(m.type==='conversation.item.input_audio_transcription.completed'&&m.transcript?.trim())said.push({role:'buyer',text:m.transcript.trim(),at:now()});
+   if(m.type==='response.output_audio_transcript.done'&&m.transcript?.trim())said.push({role:'daisy',text:m.transcript.trim(),at:now()});
+   if(m.type==='response.function_call_arguments.done')void tool(m);
+   if(m.type==='response.done'){active=false;if(ending)line?.mark('bye');else if(call.owe){call.owe=false;send({type:'response.create'});}else hush(Math.max(0,startedAt?startedAt+sentMs-Date.now():0)+(call.waiting?25000:8000));}
+   if(m.type==='error')console.error('DPA ready voice:',m.error?.code||m.error?.message||'unknown');});
+  ai.on('error',e=>{console.error('DPA ready voice connection:',e.message);hang();});
+  ai.on('close',()=>{if(!closed)hang();});
+  return {
+   answer(l){line=l;
+    // The first words were made while the phone was ringing. A breath, then speak.
+    setTimeout(()=>{open=true;startedAt=Date.now();for(const a of early.splice(0))line.play(a);hush(9000);},250);cap=setTimeout(()=>bye('Say only: "I have to let you go now. We\'ll follow up by text. Talk soon!"'),6*60000);},
+   hear(b64){if(ready&&open)send({type:'input_audio_buffer.append',audio:b64});},
+   marked(n){if(n==='bye'&&ending)setTimeout(hang,350);},
+   async end(extra={}){if(closed)return;closed=true;[quiet,cap,finish].forEach(clearTimeout);clearInterval(poll);try{ai.close();}catch{}calls.delete(call.id);
+    said.push({role:'system',text:'Reply speed (ms): '+(lags.join(', ')||'none'),at:now()});
+    await api('end',{call_id:call.id,sid:call.sid,transcript:said,...extra}).catch(e=>console.error('DPA ready save:',e.message));}
+  };
+ }
+
+ // Practice line: an AI buyer and Daisy talk with real audio at real speed. No phone rings.
+ function practice(call,ctx,d){
+  const buyer=realtime(),toBuyer=[],toDaisy=[];let marks=[],over=false,up=false;const quietFrame=Buffer.alloc(FRAME,255);
+  const stop=()=>{if(over)return;over=true;clearInterval(tick);clearTimeout(limit);try{buyer.close();}catch{}void d.end();};
+  const put=(q,b64)=>{const b=Buffer.from(b64,'base64');for(let i=0;i<b.length;i+=FRAME)q.push(b.subarray(i,i+FRAME));},frame=q=>{const f=q.shift();return (f&&f.length===FRAME?f:f?Buffer.concat([f,quietFrame],FRAME):quietFrame).toString('base64');};
+  buyer.on('open',()=>buyer.send(JSON.stringify({type:'session.update',session:{type:'realtime',model,output_modalities:['audio'],instructions:'You are playing a real person answering a phone call. Your name is '+call.name+'. '+(ctx.buyer||'You are friendly and you have a few minutes.')+' Speak briefly and naturally, one short sentence at a time. Never act like an assistant and never help the caller. When the caller says goodbye, say bye.',audio:{...audio(700,.6),output:{format:{type:'audio/pcmu'},voice:'cedar'}}}})));
+  buyer.on('message',raw=>{const m=JSON.parse(raw);if(m.type==='session.updated'&&!up){up=true;buyer.send(JSON.stringify({type:'response.create',response:{instructions:'Your phone just rang and you picked up. Say only: "Hello?"'}}));d.answer({play:b=>put(toBuyer,b),clear:()=>{toBuyer.length=0;},mark:n=>marks.push(n),hangup:stop});}
+   if(m.type==='response.output_audio.delta')put(toDaisy,m.delta);if(m.type==='input_audio_buffer.speech_started')toDaisy.length=0;});
+  buyer.on('error',stop);
+  let last=Date.now(),due=0;const tick=setInterval(()=>{due+=Date.now()-last;last=Date.now();while(due>=20){due-=20;if(!up)continue;d.hear(frame(toDaisy));if(buyer.readyState===1)buyer.send(JSON.stringify({type:'input_audio_buffer.append',audio:frame(toBuyer)}));if(!toBuyer.length&&marks.length){const n=marks;marks=[];n.forEach(x=>d.marked(x));}}},20);
+  const limit=setTimeout(stop,4*60000);
+ }
+
+ app.post(BASE+'/calls',authenticateHelux,async(req,res)=>{try{
+  const id=String(req.body?.call_id||'');if(!/^[0-9a-f-]{36}$/.test(id)||calls.has(id))return res.status(422).json({error:'A new call ID is required'});
+  const ctx=await api('context',{call_id:id}),call={id,token:randomUUID(),name:ctx.name,kind:ctx.kind};calls.set(id,call);call.daisy=daisy(call,ctx);
+  if(ctx.mode==='loop'){practice(call,ctx,call.daisy);return res.json({ok:true,practice:true});}
+  const q='?id='+id+'&t='+call.token;
+  try{const c=await twilioClient.calls.create({to:ctx.phone,from:fromNumber,url:base+BASE+'/voice'+q,method:'POST',statusCallback:base+BASE+'/status'+q,statusCallbackMethod:'POST',statusCallbackEvent:['completed'],timeout:28,timeLimit:420});call.sid=c.sid;res.json({ok:true,sid:c.sid});}
+  catch(e){void call.daisy.end({status:'failed'});res.status(502).json({error:'The phone company did not place the call'+(e.code?' ('+e.code+')':'')});}
+ }catch(e){console.error('DPA ready call:',e.message);res.status(e.message==='locked'?403:500).json({error:e.message});}});
+ const known=req=>{const c=calls.get(String(req.query.id||''));return c&&same(req.query.t,c.token)&&twilio.validateRequest(authToken,req.headers['x-twilio-signature']||'',base+req.originalUrl,req.body||{})?c:null;};
+ app.post(BASE+'/voice',(req,res)=>{const c=known(req);if(!c)return res.sendStatus(403);const x=new twilio.twiml.VoiceResponse(),s=x.connect().stream({url:base.replace(/^http/,'ws')+BASE+'/media'});s.parameter({name:'id',value:c.id});s.parameter({name:'t',value:c.token});res.type('text/xml').send(x.toString());});
+ app.post(BASE+'/status',(req,res)=>{const c=known(req);res.sendStatus(204);if(c)void c.daisy.end(['no-answer','busy','failed','canceled'].includes(req.body.CallStatus)?{status:req.body.CallStatus,no_answer:true}:{});});
+ media.on('connection',ws=>{let call,stream;const out=e=>{if(ws.readyState===1)ws.send(JSON.stringify({streamSid:stream,...e}));};
+  ws.on('message',raw=>{let e;try{e=JSON.parse(raw);}catch{return;}
+   if(e.event==='start'){const p=e.start?.customParameters||{},c=calls.get(p.id);if(!c||!same(p.t,c.token))return ws.close(1008);call=c;stream=e.start.streamSid;
+    c.daisy.answer({play:b=>out({event:'media',media:{payload:b}}),clear:()=>out({event:'clear'}),mark:n=>out({event:'mark',mark:{name:n}}),hangup:()=>{twilioClient.calls(e.start.callSid).update({status:'completed'}).catch(()=>{});setTimeout(()=>ws.close(),500);}});}
+   else if(e.event==='media')call?.daisy.hear(e.media.payload);else if(e.event==='mark')call?.daisy.marked(e.mark?.name);});
+  ws.on('close',()=>void call?.daisy.end());});
+ return {handleUpgrade(req,socket,head){if(new URL(req.url,'http://x').pathname!==BASE+'/media')return false;media.handleUpgrade(req,socket,head,ws=>media.emit('connection',ws,req));return true;}};
+}
+module.exports={registerDpaReady};
