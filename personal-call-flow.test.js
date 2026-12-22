@@ -127,3 +127,23 @@ test('Personal call: an "Um" that cuts her off does not leave her silent',async(
  await event(p.ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'um',transcript:'Um...'});await tick(5);
  assert.equal(p.said().length,n+1);assert.equal(p.said().at(-1),p.said().at(-2));p.socket.close();
 });
+
+test('Personal call: call screening gets her name, then she waits and gives the message to the real person',async()=>{
+ const p=await personalCall({text:'Doug says thank you.'});await event(p.ai,{type:'session.updated'});await p.hear(SILENT,36);
+ const played=()=>p.socket.sent.filter(e=>e.event==='mark'&&e.mark.name==='personal-opening').length;assert.equal(played(),1);
+ await p.client("Hi, if you record your name and reason for calling, I'll see if this person is available.",'screen');await tick(5);
+ assert.ok(p.socket.sent.some(e=>e.event==='clear'),'stops reading the message to a recording');
+ assert.match(p.said().at(-1),/This is Daisy, Doug Thompson's assistant\. I have a message from Doug\./);
+ await p.daisy("This is Daisy, Doug Thompson's assistant. I have a message from Doug.",'name');const n=p.said().length;
+ await p.client('Thanks. Please stay on the line.','thanks');await tick(120);
+ assert.equal(p.said().length,n,'no closing question or goodbye to the screener');assert.equal(p.f.counts.hangups||0,0);
+ await p.client('Hello?','mom');await tick(5);assert.equal(played(),2,'the message starts from the top for the real person');
+ await event(p.socket,{event:'mark',mark:{name:'personal-opening'}});await p.client("Oh, that's so sweet. Tell him I love him.",'reply');await tick(5);
+ assert.ok(p.said().at(-1).includes(CLOSING));p.socket.close();
+});
+test('Call screening wording, and ordinary replies that are not screening',()=>{
+ for(const x of ["Hi, if you record your name and reason for calling, I'll see if this person is available.",'Please say your name and why you are calling','Who is calling, please?'])if(!/why you/.test(x))assert.ok(flow.asksWhoIsCalling(x),x);
+ for(const x of ['Hello?','Tell him I said thank you','Yes, this is she','What time is dinner?'])assert.ok(!flow.asksWhoIsCalling(x),x);
+ for(const x of ['Thanks.','Thank you. Please stay on the line.','One moment please'])assert.ok(flow.screenerWaiting(x),x);
+ for(const x of ['Hello?','Hi Daisy','Thanks, who is this'])assert.ok(!flow.screenerWaiting(x),x);
+});
