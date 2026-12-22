@@ -28,9 +28,9 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
    bye('Say only: "I\'ll let you go for now. Talk soon!"');}
   // Sometimes she reaches for the phone before her closing words. Then the closing words are given to her.
   function closing(outcome){const before=[...said].reverse().find(x=>x.role==='daisy')?.text||'',end=' Talk soon, '+call.name+'!';
+   if(outcome==='booked')return !call.booked||before.includes(call.booked)?'':"Perfect, I see you're "+(call.kind==='handoff'?"booked for "+call.booked+". Thank you for your time today. You're one step closer to becoming a homeowner. Have a great day, "+call.name+'!':'set for '+call.booked+'.'+end);
    if(/own pace|left off|call you|works best for you|all I needed|whenever you're ready|confirmation text|\ball set\b|a tu ritmo|te llamo/i.test(before))return '';
    if(outcome==='stopped')return '';
-   if(outcome==='booked')return !call.booked||before.includes(call.booked)?'':"Perfect, I see you're "+(call.kind==='handoff'?"booked for "+call.booked+". Thank you for your time today. You're one step closer to becoming a homeowner. Have a great day, "+call.name+'!':'set for '+call.booked+'.'+end);
    if(outcome==='not_now'&&(call.texted||call.waiting||call.kind==='newtime'))return "No problem. The link is in your texts whenever you're ready."+end;
    if(outcome==='said_booked')return "It may take a minute to show on my end. You'll get a confirmation text once it's set."+end;
    if(outcome==='callback')return "Got it, I'll call you then."+(call.texted?" The link is in your texts too, so you have it.":'')+end;
