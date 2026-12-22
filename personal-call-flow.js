@@ -1,7 +1,7 @@
 'use strict';
 // Timing for Doug's personal calls only: when Daisy starts talking, and how she closes and hangs up.
 // PREPHUB lead calls do not use this file.
-const QUIET_AFTER_MESSAGE_MS=2500, QUIET_AFTER_QUESTION_MS=8000;
+const QUIET_AFTER_MESSAGE_MS=2500, QUIET_AFTER_QUESTION_MS=8000, READBACK_PAUSE_MS=1800, TALKING_MS=12000, HOLD_MS=55000;
 const STILL_THERE={en:'Are you still there?',es:'¿Sigues ahí?'};
 
 function loudness(payload){
@@ -23,22 +23,32 @@ function createPickupListener(onReady,{threshold=350,helloGap=250,longGap=900,no
  };
 }
 const plain=text=>String(text||'').toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replace(/[’']/g,'').replace(/[^a-z0-9 ]+/g,' ').replace(/\s+/g,' ').trim();
-function isClosingQuestion(text){return /\?\s*$/.test(String(text||'').trim())&&/\b(?:before i let you go|pass along|anything else|something else|algo mas|alguna otra cosa|antes de despedirnos)\b/.test(plain(text));}
-/** "No", "No, I'm good, thank you", "That's it" end the call. "No, but tell him…" does not. */
+function isClosingQuestion(text){return /\?\s*$/.test(String(text||'').trim())&&/\b(?:before i let you go|anything else|something else|algo mas|alguna otra cosa|antes de despedirnos)\b/.test(plain(text));}
+/** "No", "No, I'm good, thank you", "That's it" end the call. "No, but tell him…" and "No, I said nine" do not. */
 function nothingToShare(text){
+ if(/\?/.test(String(text)))return false;
  const words=plain(text);
- if(!words||words.split(' ').length>10||/\?/.test(String(text)))return false;
- if(/\b(?:but|tell|ask|actually|wait|hold on|question|can you|could you|one thing|let him|call me|pero|dile|digale|espera|pregunta)\b/.test(words))return false;
- return /^(?:(?:um|uh|oh|well|okay|ok|alright|all right) )*(?:no|nope|nah|not really|not at all|nothing|thats (?:all|it)|that is (?:all|it)|im (?:good|fine|okay|ok|all set)|i am (?:good|fine|all set)|all (?:good|set)|thank you|thanks|nada|eso es todo|gracias|estoy bien)\b/.test(words);
+ return /^(?:(?:um|uh|oh|well|okay|ok|alright|all right|no|nope|nah|not really|not at all|not right now|nothing(?: else)?|thats (?:all|it|everything)|that is (?:all|it|everything)|(?:im|i am|we are|were) (?:good|fine|okay|ok|all set)|all (?:good|set)|i dont think so|you too|have a (?:good|nice|great) (?:day|one|night|evening)|thank you|thanks|so much|very much|daisy|maam|bye|goodbye|gracias|nada(?: mas)?|eso es todo|estoy bien|que no)(?: |$))+$/.test(words)&&words.length>0;
 }
-/** What Daisy says when the other person has gone quiet. */
-function afterQuiet(lastLine,closing,spanish){
+/** Doug's own errands are personal. Anything about DPA Help Center, PREPHUB or buying a home is business. */
+const BUSINESS=/\b(?:dpa|d p a|prep ?hub|down payment|closing costs?|home ?buy(?:er|ing)s?|first time (?:home ?)?buyers?|mortgage|pre ?approv(?:al|ed)|loan application|readiness|credit (?:plan|repair|report|score)|lead ?leve|business call|pago inicial|hipoteca)\b/;
+const isBusinessCall=(...words)=>BUSINESS.test(plain(words.join(' ')));
+/** Drops any introduction already written into the message, so she introduces herself once. */
+const withoutIntro=text=>String(text||'').replace(/(?:^|(?<=[.!?]\s))(?:(?:hi|hello|hey|good (?:morning|afternoon|evening)|hola)[,!. ]+)?(?:this is|i['’]m|it['’]s|my name is|soy|habla) daisy\b[^.!?]*[.!?]\s*/gi,'').trim();
+/** Stages: message (delivered, no reply yet), talking (back and forth), asked (signature question asked, once), listening (they said yes), readback (she repeated it back). */
+function afterQuiet(stage,lastLine,closing,spanish){
  const still=spanish?STILL_THERE.es:STILL_THERE.en;
- if(isClosingQuestion(lastLine)||plain(lastLine)===plain(still))return {hangUp:true};
+ if(stage==='asked'||stage==='readback'||plain(lastLine)===plain(still))return {hangUp:true};
+ if(stage==='listening'||stage==='talking')return {line:still};
  return {line:/\?\s*$/.test(String(lastLine||'').trim())?still:closing};
 }
-const quietDelay=lastLine=>/\?\s*$/.test(String(lastLine||'').trim())?QUIET_AFTER_QUESTION_MS:QUIET_AFTER_MESSAGE_MS;
+const onHold=text=>/\b(?:hold|one (?:moment|second|sec|minute)|just a (?:moment|second|sec|minute)|give me a|let me (?:check|see|look|get|ask|grab|transfer)|bear with me|un (?:momento|segundo)|dejame)\b/.test(plain(text));
+const quietDelay=(stage,lastLine,theirLine='')=>stage==='talking'&&onHold(theirLine)?HOLD_MS:stage==='talking'?TALKING_MS:stage==='readback'?READBACK_PAUSE_MS:stage==='listening'||/\?\s*$/.test(String(lastLine||'').trim())?QUIET_AFTER_QUESTION_MS:QUIET_AFTER_MESSAGE_MS;
+/** "Yes" on its own: they have something to say but have not said it yet. */
+const justYes=text=>/^(?:(?:um|uh|oh|well|okay|ok) )*(?:yes|yeah|yep|yup|sure|i do|yes i do|yes please|yes there is|actually yes|si|claro)(?: (?:actually|please|i do|there is|daisy|maam))*$/.test(plain(text));
+/** They agree with what she read back. */
+const agrees=text=>/^(?:(?:yes|yeah|yep|yup|correct|right|exactly|perfect|great|okay|ok|sounds good|thats (?:right|correct|it|all|perfect|good)|you got it|thank you|thanks|you too|si|correcto|perfecto|gracias|asi es)(?: |$))+(?:daisy|so much|very much)?$/.test(plain(text));
 /** A bare "Hello?" while she is already greeting needs no reply. */
 const justHello=text=>/^(?:(?:hello|hi|hey|yes|yeah|hola|bueno|alo|si) ?)+$/.test(plain(text));
 function audioFrames(base64,size=4000){const audio=Buffer.from(base64,'base64'),out=[];for(let i=0;i<audio.length;i+=size)out.push(audio.subarray(i,i+size).toString('base64'));return out;}
-module.exports={createPickupListener,isClosingQuestion,nothingToShare,afterQuiet,quietDelay,justHello,audioFrames,loudness};
+module.exports={isBusinessCall,withoutIntro,createPickupListener,isClosingQuestion,nothingToShare,afterQuiet,quietDelay,onHold,justYes,agrees,justHello,audioFrames,loudness};

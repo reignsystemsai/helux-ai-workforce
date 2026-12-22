@@ -12,7 +12,7 @@ async function personalCall({text='This is a test call.',audio=true}={}){
  const f=fixture(),original=f.context.fetch;
  f.context.fetch=async(url,options)=>String(url).endsWith('/audio/speech')?(audio?{ok:true,arrayBuffer:async()=>Buffer.alloc(24000,0x30)}:{ok:false}):original(url,options);
  // Quiet waits run 100x faster so the whole ending can be tested.
- const realTimer=f.context.setTimeout;f.context.setTimeout=(fn,ms)=>[2500,8000].includes(ms)?setTimeout(fn,ms/100):realTimer(fn,ms);
+ const realTimer=f.context.setTimeout;f.context.setTimeout=(fn,ms)=>[1800,2500,8000].includes(ms)?setTimeout(fn,ms/100):realTimer(fn,ms);
  Object.assign(f.payload,{lead_id:null,phone:'+15555550101',direct_number:true,call_mode:'direct_number',owner_authorized:true,caller_settings:{version:11,settings:{recording_mode:'off',script_delivery:'verbatim',voice:'marin'}},
   script:{objective:'Test',opening:'Hi, this is Daisy with DPA Help Center.',key_points:['Test'],script_text:'Hi, this is Daisy with DPA Help Center.\n'+text}});
  const {ai,socket,c}=await liveSession(f);await tick(5);
@@ -22,7 +22,7 @@ async function personalCall({text='This is a test call.',audio=true}={}){
  const daisy=async(words,id)=>{await event(ai,{type:'response.created'});await event(ai,{type:'response.output_audio.delta',delta:VOICE});await event(ai,{type:'response.output_audio_transcript.done',item_id:id,transcript:words});await event(ai,{type:'response.done',response:{status:'completed'}});const mark=socket.sent.filter(e=>e.event==='mark').at(-1);await event(socket,{event:'mark',mark:mark.mark});};
  return {f,ai,socket,c,said,hear,client,daisy};
 }
-const CLOSING='Before I let you go, is there anything you want to share with me that I can pass along?',BYE='Thank you for your time. I appreciate it. Have a good day. Bye-bye.';
+const CLOSING="Thank you. Is there anything you'd like me to pass along to Doug before I let you go?",BYE='Thank you for your time. It was a pleasure speaking with you. Have a nice day. Goodbye.';
 
 test('Personal call: greeting plays right after hello, before the voice model is even ready',async()=>{
  const p=await personalCall();
@@ -49,11 +49,26 @@ test('Personal call: silence after the closing line still ends the call',async()
  await event(p.socket,{event:'mark',mark:{name:'personal-opening'}});await tick(60);await p.daisy(CLOSING,'close');await tick(120);
  assert.ok(p.said().at(-1).includes(BYE));p.socket.close();
 });
-test('Personal call: sharing something is heard, then she asks again and does not hang up early',async()=>{
+async function toClosing(){
  const p=await personalCall();await event(p.ai,{type:'session.updated'});await p.hear(SILENT,36);
- await event(p.socket,{event:'mark',mark:{name:'personal-opening'}});await tick(60);await p.daisy(CLOSING,'close');
- await p.client('Yes, tell Doug I will be there at five.','share');await tick(5);
- assert.ok(p.said().at(-1).includes(CLOSING));assert.ok(!p.said().at(-1).includes(BYE));assert.equal(p.c.result.normal_end_requested,undefined);p.socket.close();
+ await event(p.socket,{event:'mark',mark:{name:'personal-opening'}});await tick(60);await p.daisy(CLOSING,'close');return p;
+}
+test('Personal call: they share something, she reads it back once, then goodbye and hang up',async()=>{
+ const p=await toClosing();await p.client('Yes, tell Doug I will be there at five.','share');await tick(5);
+ assert.match(p.said().at(-1),/read back/);assert.match(p.said().at(-1),/I'll let Doug know/);
+ await p.daisy("I'll let Doug know you'll be there at five.",'readback');await tick(60);
+ assert.ok(p.said().at(-1).includes(BYE));await p.daisy(BYE,'bye');await tick(1100);assert.equal(p.f.counts.hangups,1);
+ assert.equal(p.said().filter(x=>x.includes(CLOSING)).length,1,'the signature question is asked once');p.socket.close();
+});
+test('Personal call: a plain yes gets go ahead, then the readback',async()=>{
+ const p=await toClosing();await p.client('Yes, actually.','yes');await tick(5);assert.match(p.said().at(-1),/go ahead/);
+ await p.daisy("Of course, go ahead. I'm listening.",'listen');await p.client('Ask him to bring the keys.','share');await tick(5);
+ assert.match(p.said().at(-1),/read back/);p.socket.close();
+});
+test('Personal call: a correction is read back again; agreement ends the call',async()=>{
+ const p=await toClosing();await p.client('Tell him five.','share');await p.daisy("I'll let Doug know five.",'r1');
+ await p.client('No, I said nine, not five.','fix');await tick(5);assert.match(p.said().at(-1),/corrected version/);assert.equal(p.c.result.normal_end_requested,undefined);
+ await p.daisy("I'll let Doug know nine.",'r2');await p.client("Yes, that's right. Thank you.",'ok');await tick(5);assert.ok(p.said().at(-1).includes(BYE));p.socket.close();
 });
 test('Personal call: without prepared audio she falls back to speaking live',async()=>{
  const p=await personalCall({audio:false});await p.hear(SILENT,40);assert.equal(p.said().length,0);
@@ -63,7 +78,30 @@ test('Personal call: a hello during the greeting does not make her start over',a
  const p=await personalCall();await event(p.ai,{type:'session.updated'});await p.hear(SILENT,36);await p.client('Hello?','hello');await tick(5);assert.equal(p.said().length,0);p.socket.close();
 });
 test('No, but tell him is not a goodbye',()=>{
- for(const yes of ['No.','Nope, that’s it.','No thank you','No, I’m good, thanks','That’s all','Nothing else','Okay, no.','No, gracias'])assert.equal(flow.nothingToShare(yes),true,yes);
- for(const no of ['No, but tell him to call me','Yes','Actually one thing','No wait, I have a question','Can you repeat that?','Who is this?'])assert.equal(flow.nothingToShare(no),false,no);
+ for(const yes of ['No.','Nope, that’s it.','No thank you','No, I’m good, thanks','No, that’s all. Have a good day.','That’s all','Nothing else','Okay, no.','No, gracias'])assert.equal(flow.nothingToShare(yes),true,yes);
+ for(const no of ['No, but tell him to call me','No, I said nine, not five.','No parking after six','Yes','Actually one thing','No wait, I have a question','Can you repeat that?','Who is this?'])assert.equal(flow.nothingToShare(no),false,no);
  assert.equal(flow.isClosingQuestion(CLOSING),true);assert.equal(flow.isClosingQuestion('What time works?'),false);
+});
+
+test('Daisy knows a personal call from a business call and introduces herself once',async()=>{
+ const p=await personalCall({text:'This is Daisy with DPA Help Center. I would like to book a table for two on Friday at seven.'});
+ await p.hear(SILENT,36);const said=p.c.transcript[0].text;
+ assert.equal(said,"Hi! This is Daisy, Doug's digital assistant. I would like to book a table for two on Friday at seven.");
+ assert.match(p.ai.sent[0].session.instructions,/PERSONAL call for Doug/);p.socket.close();
+ const b=await personalCall({text:'Your PREPHUB plan is ready and Doug wants to go over your down payment options.'});
+ await b.hear(SILENT,36);assert.match(b.c.transcript[0].text,/^Hi! This is Daisy with DPA Help Center\. Your PREPHUB plan/);assert.match(b.ai.sent[0].session.instructions,/BUSINESS call/);b.socket.close();
+ assert.equal(flow.isBusinessCall('Tell my mom I will call her tonight'),false);assert.equal(flow.isBusinessCall('Ask the inspector if he can come Tuesday'),false);
+});
+test('Restaurant call: she keeps working on the booking instead of closing early',async()=>{
+ const p=await personalCall({text:'I would like to book a table for two on Friday at seven.'});await event(p.ai,{type:'session.updated'});await p.hear(SILENT,36);
+ await p.client('Sure, what name is that under?','name');await tick(5);const said=p.said().at(-1);
+ assert.match(said,/If the goal is not finished/);assert.match(p.ai.sent[0].session.instructions,/Douglas Thompson/);assert.match(p.ai.sent[0].session.instructions,/never accept a different time/);p.socket.close();
+});
+
+test('On hold: Daisy waits quietly instead of closing or hanging up',async()=>{
+ const p=await personalCall({text:'I would like to book a table for two on Friday at seven.'});await event(p.ai,{type:'session.updated'});await p.hear(SILENT,36);
+ await p.client('Sure, please hold while I check.','hold');await p.daisy('Of course, thank you.','ok');const before=p.said().length;await tick(150);
+ assert.equal(p.said().length,before);assert.equal(p.f.counts.hangups||0,0);
+ assert.equal(flow.quietDelay('talking','Of course.','Please hold.'),55000);assert.equal(flow.quietDelay('talking','Of course.','Seven works.'),12000);
+ assert.equal(flow.afterQuiet('talking','Of course.','close').line,'Are you still there?');assert.equal(flow.afterQuiet('talking','Are you still there?','close').hangUp,true);p.socket.close();
 });
