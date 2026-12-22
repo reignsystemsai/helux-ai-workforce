@@ -29,7 +29,8 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   // Sometimes she reaches for the phone before her closing words. Then the closing words are given to her.
   function closing(outcome){const before=[...said].reverse().find(x=>x.role==='daisy')?.text||'',end=' Talk soon, '+call.name+'!';
    if(/own pace|left off|call you|works best for you|all I needed|whenever you're ready|confirmation text|\ball set\b|a tu ritmo|te llamo/i.test(before))return '';
-   if(outcome==='booked'||outcome==='stopped')return '';
+   if(outcome==='stopped')return '';
+   if(outcome==='booked')return !call.booked||before.includes(call.booked)?'':"Perfect, I see you're "+(call.kind==='handoff'?"booked for "+call.booked+". Thank you for your time today. You're one step closer to becoming a homeowner. Have a great day, "+call.name+'!':'set for '+call.booked+'.'+end);
    if(outcome==='not_now'&&(call.texted||call.waiting||call.kind==='newtime'))return "No problem. The link is in your texts whenever you're ready."+end;
    if(outcome==='said_booked')return "It may take a minute to show on my end. You'll get a confirmation text once it's set."+end;
    if(outcome==='callback')return "Got it, I'll call you then."+(call.texted?" The link is in your texts too, so you have it.":'')+end;
@@ -55,7 +56,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
       if(out.sending)checked.then(x=>{said.push({role:'system',text:'link '+JSON.stringify(x),at:now()});if(x.sent||closed||ending)return;call.texted=call.waiting=false;clearInterval(poll);
        send({type:'conversation.item.create',item:{type:'message',role:'system',content:[{type:'input_text',text:"The text did not go through, but the link is in their email. Tell them that in one short sentence."}]}});if(active)call.owe=true;else send({type:'response.create'});});}}
     else out=await job;}catch(err){out={error:'That did not go through.'};console.error('DPA ready tool:',e.name,err.message);}
-   working--;
+   working--;if(e.name==='check_booking'&&out.booked)call.booked=out.when;
    said.push({role:'system',text:e.name+' '+JSON.stringify(args)+' → '+JSON.stringify(out),at:now()});
    if(e.name==='send_link'&&(out.sent||out.sending)){if(call.kind==='handoff'){call.waiting=true;watch();}else call.texted=true;}
    send({type:'conversation.item.create',item:{type:'function_call_output',call_id:e.call_id,output:JSON.stringify(out)}});if(parted&&!active&&!working&&!ending&&!closed)return close();if(!closed&&!ending)call.owe=true;if(!active&&call.owe){call.owe=false;send({type:'response.create'});}}
