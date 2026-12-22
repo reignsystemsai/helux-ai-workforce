@@ -44,10 +44,16 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
     if(!parted&&!parting(lastWords))return bye('Say one short, warm goodbye to '+call.name+' in the language you have been speaking, like "Talk soon, '+call.name+'!" Nothing else.');
     return close(true);}
    working++;
-   try{out=await api('tool',{call_id:call.id,name:e.name,args});}catch(err){out={error:'That did not go through.'};console.error('DPA ready tool:',e.name,err.message);}
+   try{const job=api('tool',{call_id:call.id,name:e.name,args});
+    // A text takes a few seconds to go out. She talks while it sends, and hears about it only if it fails.
+    if(e.name==='send_link'&&!call.texted&&!call.waiting){if(call.texting)out={sending:true};else{call.texting=true;const checked=job.catch(err=>({sent:false,error:err.message})).then(x=>{call.texting=false;return x;});
+      out=await Promise.race([checked,new Promise(r=>setTimeout(()=>r({sending:true}),250))]);
+      if(out.sending)checked.then(x=>{said.push({role:'system',text:'link '+JSON.stringify(x),at:now()});if(x.sent||closed||ending)return;call.texted=call.waiting=false;clearInterval(poll);
+       send({type:'conversation.item.create',item:{type:'message',role:'system',content:[{type:'input_text',text:"The text did not go through, but the link is in their email. Tell them that in one short sentence."}]}});if(active)call.owe=true;else send({type:'response.create'});});}}
+    else out=await job;}catch(err){out={error:'That did not go through.'};console.error('DPA ready tool:',e.name,err.message);}
    working--;
    said.push({role:'system',text:e.name+' '+JSON.stringify(args)+' → '+JSON.stringify(out),at:now()});
-   if(e.name==='send_link'&&out.sent){if(call.kind==='handoff'){call.waiting=true;watch();}else call.texted=true;}
+   if(e.name==='send_link'&&(out.sent||out.sending)){if(call.kind==='handoff'){call.waiting=true;watch();}else call.texted=true;}
    send({type:'conversation.item.create',item:{type:'function_call_output',call_id:e.call_id,output:JSON.stringify(out)}});if(parted&&!active&&!working&&!ending&&!closed)return close();if(!closed&&!ending)call.owe=true;if(!active&&call.owe){call.owe=false;send({type:'response.create'});}}
   // While they choose a time, look every two seconds so she can confirm it herself.
   function watch(){clearInterval(poll);let busy=false;poll=setInterval(async()=>{if(busy||closed||ending)return;busy=true;try{const b=await api('tool',{call_id:call.id,name:'check_booking',args:{}});if(b.booked){clearInterval(poll);call.waiting=false;said.push({role:'system',text:'They booked '+b.when,at:now()});api('tool',{call_id:call.id,name:'end_call',args:{outcome:'booked'}}).catch(()=>{});bye('Say exactly this, warmly, in the language you have been speaking: "Perfect, I see you\'re booked for '+b.when+'. Thank you for your time today. You\'re one step closer to becoming a homeowner. Have a great day, '+call.name+'!"');}}catch{}busy=false;},2000);}
