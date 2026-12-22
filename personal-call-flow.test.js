@@ -60,6 +60,14 @@ test('Personal call: they share something, she reads it back once, then goodbye 
  assert.ok(p.said().at(-1).includes(BYE));await p.daisy(BYE,'bye');await tick(1100);assert.equal(p.f.counts.hangups,1);
  assert.equal(p.said().filter(x=>x.includes(CLOSING)).length,1,'the signature question is asked once');p.socket.close();
 });
+test('Personal call: talking over the goodbye cannot cut it off or keep the line open',async()=>{
+ const p=await toClosing();await p.client("No, that's all.",'no');await tick(5);
+ const mute=p.ai.sent.findIndex(e=>e.type==='session.update'&&e.session.audio?.input?.turn_detection===null),bye=p.ai.sent.findIndex(e=>e.response?.instructions?.includes(BYE));
+ assert.ok(mute>-1&&mute<bye,'stops listening for interruptions before the goodbye');
+ await event(p.ai,{type:'response.created'});await event(p.ai,{type:'response.output_audio.delta',delta:VOICE});
+ await event(p.ai,{type:'input_audio_buffer.speech_started'});await event(p.ai,{type:'response.done',response:{status:'cancelled'}});
+ await tick(1100);assert.equal(p.f.counts.hangups,1);p.socket.close();
+});
 test('Personal call: a plain yes gets go ahead, then the readback',async()=>{
  const p=await toClosing();await p.client('Yes, actually.','yes');await tick(5);assert.match(p.said().at(-1),/go ahead/);
  await p.daisy("Of course, go ahead. I'm listening.",'listen');await p.client('Ask him to bring the keys.','share');await tick(5);
