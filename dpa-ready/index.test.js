@@ -1,5 +1,5 @@
 'use strict';
-const test=require('node:test'),assert=require('node:assert'),{EventEmitter}=require('events'),{registerDpaReady}=require('./index.js');
+const test=require('node:test'),assert=require('node:assert'),{EventEmitter}=require('events'),{registerDpaReady,parting}=require('./index.js');
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 function rig(){const routes={},api=[],sockets=[];class S extends EventEmitter{constructor(){super();this.readyState=1;this.sent=[];sockets.push(this);setTimeout(()=>this.emit('open'),1);}send(x){this.sent.push(JSON.parse(x));}close(){this.readyState=3;this.emit('close');}say(o){this.emit('message',JSON.stringify(o));}}
  const hung=[];const app={post:(p,...h)=>routes[p]=h.at(-1)};
@@ -24,3 +24,17 @@ test('a hello during her first words does not restart her, and she hangs up afte
  ws.emit('message',JSON.stringify({event:'mark',mark:{name:'bye'}}));await wait(450);assert.deepEqual(r.hung,[{status:'completed'}]);ws.close();await wait(5);});
 test('while the phone rings she stays quiet, however long it takes',async t=>{const r=rig();await dial(r);const s=await live(r);t.mock.timers.enable({apis:['setTimeout']});s.say({type:'response.done'});t.mock.timers.tick(30000);
  assert.equal(s.sent.filter(x=>x.type==='response.create').length,1);t.mock.timers.reset();s.close();});
+
+async function onLine(r){await dial(r);const s=await live(r);const ws=Object.assign(new EventEmitter(),{readyState:1,sent:[],send(x){this.sent.push(JSON.parse(x));},close(){this.readyState=3;this.emit('close');}});
+ r.v.attach(ws);ws.emit('message',JSON.stringify({event:'start',start:{streamSid:'S',callSid:'CA1',customParameters:r.v.peek('11111111-1111-1111-1111-111111111111')}}));s.say({type:'input_audio_buffer.speech_stopped'});await wait(150);return {s,ws};}
+const speak=(s,t)=>{s.say({type:'response.created'});s.say({type:'response.output_audio_transcript.done',transcript:t});s.say({type:'response.done',response:{status:'completed'}});};
+test('a goodbye is a goodbye, and a question is not',()=>{for(const t of ['Talk soon, Doug!','Great. Go at your own pace. Talk soon, Doug! Goodbye.','Have a great day, Doug.','¡Que tengas un buen día, Doug!','Hasta luego.'])assert.ok(parting(t),t);
+ for(const t of ['I can take care of this with you right now. What do you need?','Got it. I will take care of that.','Talk soon? Or later today?','Take your time.','Have a great day planned? Tap it and tell me when it opens.'])assert.ok(!parting(t),t);});
+test('a spoken goodbye closes the line by itself, once',async()=>{const r=rig(),{s,ws}=await onLine(r);const before=s.sent.length;speak(s,'Perfect. Go at your own pace. Talk soon, Doug!');
+ assert.equal(ws.sent.filter(x=>x.event==='mark').length,1);assert.equal(s.sent.length,before);ws.close();await wait(5);});
+test('a goodbye said together with a tool closes after the tool, with no second goodbye',async()=>{const r=rig(),{s,ws}=await onLine(r);const n=()=>s.sent.filter(x=>x.type==='response.create').length,before=n();
+ s.say({type:'response.created'});s.say({type:'response.output_audio_transcript.done',transcript:'Talk soon, Doug!'});s.say({type:'response.function_call_arguments.done',name:'send_link',call_id:'9',arguments:'{}'});s.say({type:'response.done',response:{status:'completed'}});await wait(10);
+ assert.equal(ws.sent.filter(x=>x.event==='mark').length,1);assert.equal(n(),before);ws.close();await wait(5);});
+test('after the link she waits twenty seconds before a word',async t=>{const r=rig(),{s,ws}=await onLine(r);s.say({type:'response.created'});s.say({type:'response.function_call_arguments.done',name:'send_link',call_id:'9',arguments:'{}'});s.say({type:'response.done'});await wait(10);
+ t.mock.timers.enable({apis:['setTimeout']});speak(s,'I am texting you the link now. Let me know when you see it.');const n=()=>s.sent.filter(x=>x.type==='response.create').length,before=n();
+ t.mock.timers.tick(19500);assert.equal(n(),before);t.mock.timers.tick(1000);assert.equal(n(),before+1);assert.match(s.sent.at(-1).response.instructions,/Texts can be slow/);t.mock.timers.reset();ws.close();});
