@@ -26,6 +26,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   function hang(){if(closed)return;clearTimeout(finish);line?.hangup();}
   async function tool(e){if(seen.has(e.call_id))return;seen.add(e.call_id);let args={},out;try{args=JSON.parse(e.arguments||'{}');}catch{}
    if(e.name==='end_call'){if(ending)return;api('tool',{call_id:call.id,name:e.name,args}).catch(()=>{});said.push({role:'system',text:'end_call '+(args.outcome||''),at:now()});
+    if(args.outcome==='stopped'&&!/off (?:our|the) list|lista/i.test(lastWords))return bye('Say exactly this, kindly, in the language you have been speaking: "I understand. I\'ll take you off our list. Have a great day, '+call.name+'."');
     if(!/\b(?:bye|great day|talk soon|take care|buen d[ií]a|adi[oó]s|hasta)\b/i.test(lastWords))return bye('Say one short, warm goodbye to '+call.name+' in the language you have been speaking, like "Talk soon, '+call.name+'!" Nothing else.');
     ending=last=true;clearTimeout(quiet);clearInterval(poll);clearTimeout(finish);finish=setTimeout(hang,15000);if(!active)line?.mark('bye');return;}
    try{out=await api('tool',{call_id:call.id,name:e.name,args});}catch(err){out={error:'That did not go through.'};console.error('DPA ready tool:',e.name,err.message);}
