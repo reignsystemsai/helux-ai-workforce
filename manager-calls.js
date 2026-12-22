@@ -370,7 +370,7 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
  const valid=(req,c)=>c&&req.query.token===c.stream_token&&(!req.body.CallSid||!c.call_sid||req.body.CallSid===c.call_sid)&&twilio.validateRequest(authToken,req.get('x-twilio-signature')||'',publicBaseUrl+req.originalUrl,req.body);
  const route=(c,name)=>`${publicBaseUrl}/api/v1/manager/${name}?action_id=${c.action_id}&token=${c.stream_token}`;
  app.post('/api/v1/manager/owner-sms',authenticateHelux,async(req,res)=>{try{const body=String(req.body?.body||'').trim().slice(0,1200);if(!body)return res.status(422).json({error:'Text required'});const digits=String(req.body?.to||'').replace(/\D/g,'').replace(/^1(?=\d{10}$)/,'');const to=/^[2-9]\d{9}$/.test(digits)?'+1'+digits:'+16892828783';const m=await twilioClient.messages.create({to,from:fromNumber,body});res.json({ok:true,sid:m.sid});}catch(e){console.error('Owner text failed',e.message);res.status(502).json({error:'Owner text failed'});}});
- app.get('/api/v1/manager/build',(_,res)=>res.json({revision:'20261221-daisy-personal-v22',finish_call_playback:'twilio-mark+1000ms',direct_call_skill_sheet_version:DAISY_BUSINESS_SKILL.match(/^Daisy — Personal Calls \((v[\d.]+)\)/)?.[1]??null,direct_call_skill_sheet_sha256:createHash('sha256').update(DAISY_BUSINESS_SKILL).digest('hex'),doug_handoff_configured:Boolean(dougTransferNumber(process.env.DOUG_TRANSFER_PHONE_NUMBER,fromNumber))}));
+ app.get('/api/v1/manager/build',(_,res)=>res.json({revision:'20261222-daisy-personal-v23',finish_call_playback:'twilio-mark+1000ms',direct_call_skill_sheet_version:DAISY_BUSINESS_SKILL.match(/^Daisy — Personal Calls \((v[\d.]+)\)/)?.[1]??null,direct_call_skill_sheet_sha256:createHash('sha256').update(DAISY_BUSINESS_SKILL).digest('hex'),doug_handoff_configured:Boolean(dougTransferNumber(process.env.DOUG_TRANSFER_PHONE_NUMBER,fromNumber))}));
  app.get('/api/v1/manager/capabilities',authenticateHelux,async(req,res)=>{try{await ready();res.json({ok:true,version:12,live_call_transcript:true,owner_managed_recording:true,direct_number_calls:true,guided_opening_turns:true,objective_conversations:true,preparation_script_coverage:true,managed_caller_settings:true,recording_notice_and_continuation:true,exact_script_text:true,call_reconciliation:true,owner_authorization_supported:true,dynamic_calls:true,outbound_enabled:enabled(),voice,model,transcripts:true,recordings:'Explicit customer consent starts recording',configured:!!(openaiKey&&fromNumber&&authToken&&accountSid&&heluxKey)});}catch{res.status(503).json({error:'Manager call storage is unavailable'});}});
  app.post('/api/v1/manager/calls',authenticateHelux,async(req,res)=>{try{if(!enabled())return res.status(409).json({error:'Manager calls disabled'});if(!(openaiKey&&fromNumber&&authToken&&accountSid&&heluxKey))return res.status(503).json({error:'Manager call provider credentials are not configured'});if(!validRequest(req.body))return res.status(422).json({error:'Resolved recipient, permission and complete approved call brief required'});await ready();const p={...cleanCallerPayload(req.body),disconnect_recovery_policy:0};
  if(p.lead_id){
@@ -459,12 +459,13 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
   const lastDaisyLine=()=>(liveConversation?.snapshot()||[]).filter(t=>t.role==='daisy').at(-1)?.text||'';
   const lastTheirLine=()=>(liveConversation?.snapshot()||[]).filter(t=>t.role==='client').at(-1)?.text||'';
   const quietStage=()=>closeStage==='message'&&clientTurn>0?'talking':closeStage;
-  let lastDirectReply=null,directCut=false;
+  let lastDirectReply=null,directCut=false,screening=false,openingsPlayed=0;
+  const SCREEN_WAIT_MS=45000;
   function directReply(response){lastDirectReply=response;directCut=false;requestResponse(response);}
   function cancelQuiet(){clearTimeout(quietTimer);quietTimer=null;quietMarker=null;}
-  function armQuiet(ms){cancelQuiet();if(closed||finishing||rehearsal)return;quietTimer=setTimeout(()=>{quietTimer=null;if(closed||finishing||clientSpeaking||active||pendingResponse||openingPlaying)return;const next=personalFlow.afterQuiet(quietStage(),lastDaisyLine(),directClosingQuestion(c.payload),directSpanish(c.payload));if(next.hangUp)void handleTool({name:'finish_call',call_id:'personal-quiet-'+clientTurn+'-'+responseNumber,arguments:JSON.stringify({outcome:'completed'}),server_initiated:true});else requestResponse({scriptLine:next.line});},ms);quietTimer?.unref?.();}
+  function armQuiet(ms){cancelQuiet();if(closed||finishing||rehearsal)return;if(screening)ms=SCREEN_WAIT_MS;quietTimer=setTimeout(()=>{quietTimer=null;if(closed||finishing||clientSpeaking||active||pendingResponse||openingPlaying)return;const next=screening?{hangUp:true}:personalFlow.afterQuiet(quietStage(),lastDaisyLine(),directClosingQuestion(c.payload),directSpanish(c.payload));if(next.hangUp)void handleTool({name:'finish_call',call_id:'personal-quiet-'+clientTurn+'-'+responseNumber,arguments:JSON.stringify({outcome:'completed'}),server_initiated:true});else requestResponse({scriptLine:next.line});},ms);quietTimer?.unref?.();}
   function rememberOpening(){if(realtimeReady&&preparedOpening?.played)send({type:'conversation.item.create',item:{type:'message',role:'assistant',content:[{type:'output_text',text:preparedOpening.text}]}});}
-  function playOpening(){preparedOpening.played=true;openingPlaying=true;c.payload.daisy_introduced=true;silenceWatch?.activity();for(const payload of personalFlow.audioFrames(preparedOpening.audio))toTwilio({event:'media',streamSid,media:{payload}});toTwilio({event:'mark',streamSid,mark:{name:'personal-opening'}});persist('daisy',preparedOpening.text,'personal-opening');rememberOpening();}
+  function playOpening(){preparedOpening.played=true;openingPlaying=true;c.payload.daisy_introduced=true;silenceWatch?.activity();for(const payload of personalFlow.audioFrames(preparedOpening.audio))toTwilio({event:'media',streamSid,media:{payload}});toTwilio({event:'mark',streamSid,mark:{name:'personal-opening'}});persist('daisy',preparedOpening.text,'personal-opening'+(openingsPlayed++?'-'+openingsPlayed:''));rememberOpening();}
   function stopOpening(){if(!openingPlaying)return;openingPlaying=false;clearTimeout(openingTalkTimer);toTwilio({event:'clear',streamSid});}
   const hearPickup=personalFlow.createPickupListener(()=>beginGreeting?.());
   function cancelPresence(){cancelQuiet();clearTimeout(presenceTimer);presenceTimer=null;presenceMarker=null;}
@@ -677,6 +678,25 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
     if(e.type==='input_audio_buffer.speech_started'&&active&&!finishing){audioGate.block();if(!noticeDelivered)noticeInterrupted=true;toTwilio({event:'clear',streamSid});}
     if(c.payload.direct_number===true&&e.type==='input_audio_buffer.speech_stopped'){clearTimeout(longTalkTimer);if(initialGreetingPending&&!finishing)sendInitialGreeting();}if(c.payload.direct_number===true&&e.type==='input_audio_buffer.speech_started'&&!initialGreetingPending&&!finishing){clearTimeout(longTalkTimer);longTalkTimer=setTimeout(()=>{if(!finishing&&!closed)requestResponse({instructions:DIRECT_LONG_TALK});},60000);}
     if(e.type==='conversation.item.input_audio_transcription.completed'){if(programPolicy.spanish(e.transcript))programContext.language='es';e.transcript=programPolicy.redactCaller(e.transcript);silenceWatch?.activity();if(transcriptionArtifact(e.transcript))return;const turnId=e.item_id||e.event_id;if(turnId&&clientTurnsSeen.has(turnId))return;if(turnId)clientTurnsSeen.add(turnId);cancelLiveDecision();clearTimeout(identityFragmentTimer);cancelPresence();cancelEmailWait();cancelOpeningWait();if(c.payload.call_mode==='saved_script_phone'&&!c.payload.first_name&&['identity','identity_after_amount'].includes(guidedStage)){const given=String(e.transcript).trim().match(/^(?:(?:my name is|this is|i am|i’m|i'm|it’s|it's)\s+)?([A-Za-z][A-Za-z'-]{1,30})(?:\s+speaking)?[.! ]*$/i);if(given&&!/^(?:yes|yeah|yup|no|nope|hello|hi|what|huh|sorry|okay|ok|sure|speaking|the|this|that|uh|um|him|her|he|she)$/i.test(given[1]))c.payload.first_name=given[1];}persist('client',e.transcript,e.item_id||e.event_id);clientTurn++;questionAskedSinceClient=false;
+ // Call screening: give a name and reason, then wait for the real person before saying anything else.
+ if(c.payload.direct_number===true&&!finishing&&closeStage==='message'&&!isVoicemailGreeting(e.transcript)&&personalFlow.asksWhoIsCalling(e.transcript)){
+  screening=true;initialGreetingPending=false;stopOpening();pendingResponse=null;
+  if(active)send({type:'response.cancel'});
+  queueConversationNote({call_screened:true});
+  const spanish=directSpanish(c.payload),business=directBusiness(c.payload);
+  requestResponse({scriptLine:spanish?(business?'Soy Daisy, de DPA Help Center, de parte de Doug Thompson.':'Soy Daisy, la asistente de Doug Thompson. Tengo un mensaje de Doug.'):(business?'This is Daisy with DPA Help Center, calling for Doug Thompson.':"This is Daisy, Doug Thompson's assistant. I have a message from Doug.")});
+  return;
+ }
+ if(screening&&!finishing){
+  if(isVoicemailGreeting(e.transcript)){screening=false;await finishClientRequestedCall(e.transcript,'voicemail','Reached voicemail after call screening',c.payload.voicemail!==false&&c.payload.leave_voicemail!==false?directVoicemail(c.payload):null);return;}
+  if(personalFlow.screenerWaiting(e.transcript)||personalFlow.justThinking(e.transcript)){armQuiet(SCREEN_WAIT_MS);return;}
+  screening=false;
+  if(!clientExitTurn(e.transcript)){
+   queueConversationNote({call_screened:'answered'});
+   if(preparedOpening)playOpening();else requestResponse({scriptLine:directOpening(c.payload)});
+   return;
+  }
+ }
  if(initialGreetingPending&&!finishing){
   if(isVoicemailGreeting(e.transcript)){
    initialGreetingPending=false;

@@ -11,7 +11,7 @@ function loudness(payload){
  return {ms:bytes.length/8,level:total/bytes.length};
 }
 /** Listens from the first instant of the call. Calls onReady once: right after a short "Hello?", or if nobody speaks. */
-function createPickupListener(onReady,{threshold=350,helloGap=250,longGap=900,nobody=700}={}){
+function createPickupListener(onReady,{threshold=350,helloGap=250,longGap=1800,nobody=700}={}){
  let elapsed=0,voiced=0,quiet=0,done=false;
  return payload=>{
   if(done)return;
@@ -50,7 +50,10 @@ const justYes=text=>/^(?:(?:um|uh|oh|well|okay|ok) )*(?:yes|yeah|yep|yup|sure|i 
 const agrees=text=>/^(?:(?:yes|yeah|yep|yup|correct|right|exactly|perfect|great|okay|ok|sounds good|thats (?:right|correct|it|all|perfect|good)|you got it|thank you|thanks|you too|si|correcto|perfecto|gracias|asi es)(?: |$))+(?:daisy|so much|very much)?$/.test(plain(text));
 /** A bare "Hello?" while she is already greeting needs no reply. */
 const justHello=text=>/^(?:(?:hello|hi|hey|yes|yeah|hola|bueno|alo|si) ?)+$/.test(plain(text));
+/** A phone answering for its owner: it wants a name and reason, then decides whether to ring through. */
+const asksWhoIsCalling=text=>/\b(?:record|state|say|tell me|give) (?:your|the) name\b|\bname and (?:the )?reason\b|\breason (?:for|you(?: a|')?re) calling\b|\b(?:who is|whos) calling\b|\bcall(?:er)? screening\b|\bscreening (?:this|your|the) call\b|\bsee if (?:this|that|the) person is available\b|\bperson youre calling\b[^.]*\bscreen/.test(plain(text));
+const screenerWaiting=text=>/^(?:(?:ok|okay|great|thanks|thank you|got it|one moment|please|just|now|stay on the line|remain on the line|hold(?: on)?(?: the line)?|wait|while i (?:try to )?(?:connect|reach|check)\b.*|(?:im |ill )?(?:connecting|checking|try to connect)\b.*|i(?:ll| will) see if .*)(?: |$))+$/.test(plain(text));
 /** Sounds people make while thinking. */
 const justThinking=text=>/^(?:(?:um+|uh+|hm+|mm+|er+|ah+|eh+|este) ?)+$/.test(plain(text));
 function audioFrames(base64,size=4000){const audio=Buffer.from(base64,'base64'),out=[];for(let i=0;i<audio.length;i+=size)out.push(audio.subarray(i,i+size).toString('base64'));return out;}
-module.exports={isBusinessCall,withoutIntro,createPickupListener,isClosingQuestion,nothingToShare,afterQuiet,quietDelay,onHold,justYes,agrees,justHello,justThinking,audioFrames,loudness};
+module.exports={isBusinessCall,withoutIntro,createPickupListener,isClosingQuestion,nothingToShare,afterQuiet,quietDelay,onHold,justYes,agrees,justHello,justThinking,asksWhoIsCalling,screenerWaiting,audioFrames,loudness};
