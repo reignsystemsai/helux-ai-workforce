@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert'),{EventEmitter}=req
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 function rig(slow){const routes={},api=[],sockets=[];class S extends EventEmitter{constructor(){super();this.readyState=1;this.sent=[];sockets.push(this);setTimeout(()=>this.emit('open'),1);}send(x){this.sent.push(JSON.parse(x));}close(){this.readyState=3;this.emit('close');}say(o){this.emit('message',JSON.stringify(o));}}
  const hung=[];const app={post:(p,...h)=>routes[p]=h.at(-1)};
- const fetcher=async(u,o)=>{const b=JSON.parse(o.body);api.push(b);if(slow&&b.name==='send_link'){await wait(500);return {ok:true,json:async()=>slow};}return {ok:true,json:async()=>b.action==='voice_context'?{phone:'+15550001111',name:'Doug',kind:'start',instructions:'x',tools:[]}:{sent:true}};};
+ const fetcher=async(u,o)=>{const b=JSON.parse(o.body);api.push(b);if(b.name==='check_booking')return {ok:true,json:async()=>({booked:true,when:'Tuesday at 2 PM'})};if(slow&&b.name==='send_link'){await wait(500);return {ok:true,json:async()=>slow};}return {ok:true,json:async()=>b.action==='voice_context'?{phone:'+15550001111',name:'Doug',kind:'start',instructions:'x',tools:[]}:{sent:true}};};
  const v=registerDpaReady({app,authenticateHelux:()=>{},twilioClient:{calls:Object.assign(()=>({update:async x=>hung.push(x)}),{create:async()=>({sid:'CA1'})})},authToken:'t',publicBaseUrl:'https://x.test',fromNumber:'+1',heluxKey:'k',openaiKey:'o',fetcher,Socket:S});
  return {routes,api,sockets,hung,v};}
 async function dial(r){let out;await r.routes['/api/v1/dpa-ready/calls']({body:{call_id:'11111111-1111-1111-1111-111111111111'}},{status(){return this;},json(x){out=x;}});await wait(5);r.sockets[0].say({type:'session.updated'});return out;}
@@ -49,3 +49,7 @@ for(const [title,answer,told] of [['she talks while the text is still sending',{
 
 test('on a check-in, "we had a call set" does not cost them the thank you',async()=>{const r=rig(),{s,ws}=await onLine(r);speak(s,'We had a call set with you today. Did you get to speak with one of our representatives?');
  s.say({type:'response.created'});s.say({type:'response.function_call_arguments.done',name:'end_call',call_id:'11',arguments:'{"outcome":"spoke"}'});s.say({type:'response.done'});await wait(5);assert.match(s.sent.at(-1).response.instructions,/all I needed/);ws.close();await wait(5);});
+
+test('she always says the booked time before she hangs up',async()=>{const r=rig(),{s,ws}=await onLine(r);speak(s,'Pick the time that works best for you, and I will stay on the line.');
+ s.say({type:'response.created'});s.say({type:'response.function_call_arguments.done',name:'check_booking',call_id:'12',arguments:'{}'});s.say({type:'response.done'});await wait(10);
+ s.say({type:'response.created'});s.say({type:'response.function_call_arguments.done',name:'end_call',call_id:'13',arguments:'{"outcome":"booked"}'});s.say({type:'response.done'});await wait(5);assert.match(s.sent.at(-1).response.instructions,/set for Tuesday at 2 PM/);ws.close();await wait(5);});
