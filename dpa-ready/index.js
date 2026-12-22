@@ -26,6 +26,12 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   function nobody(){if(closed||ending||active)return hush(4000);if(busyWithPhone()&&asked===0){asked++;const first=!nudges++&&!call.waiting;say(first?'Say only: "Take your time. Texts can be slow." Then wait.':'Say only: "Take your time. I\'m right here." Then wait.');return hush(call.waiting?35000:25000);}
    if(asked++<(busyWithPhone()?2:1)){say('Say only: "Are you still there?" Then wait.');return hush(9000);}
    bye('Say only: "I\'ll let you go for now. Talk soon!"');}
+  // Sometimes she reaches for the phone before her closing words. Then the closing words are given to her.
+  function closing(outcome){const before=[...said].reverse().find(x=>x.role==='daisy')?.text||'',end=' Talk soon, '+call.name+'!';
+   if(/own pace|left off|call you|a tu ritmo|te llamo/i.test(before))return '';
+   if(outcome==='callback')return "Got it, I'll call you then."+(call.texted?" The link is in your texts too, so you have it.":'')+end;
+   if(outcome==='link_sent'&&call.texted)return (call.kind==='finish'?"Perfect. It's saved right where you left off.":"Perfect. Go at your own pace, and it saves as you go. Once it's in, we'll get you booked with a realtor.")+end;
+   return '';}
   // She said goodbye, so the call is over: no second goodbye and no "are you still there?".
   function close(told){if(!told)api('tool',{call_id:call.id,name:'end_call',args:{outcome:call.texted||call.waiting?'link_sent':'said_goodbye'}}).catch(()=>{});ending=last=true;clearTimeout(quiet);clearInterval(poll);clearTimeout(finish);finish=setTimeout(hang,15000);if(!active)line?.mark('bye');}
   // The last thing she says is spoken by itself, with no tools, and the line closes when it has played.
@@ -34,6 +40,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   async function tool(e){if(seen.has(e.call_id))return;seen.add(e.call_id);let args={},out;try{args=JSON.parse(e.arguments||'{}');}catch{}
    if(e.name==='end_call'){if(ending)return;api('tool',{call_id:call.id,name:e.name,args}).catch(()=>{});said.push({role:'system',text:'end_call '+(args.outcome||''),at:now()});
     if(args.outcome==='stopped'&&!/off (?:our|the) list|lista/i.test(lastWords))return bye('Say exactly this, kindly, in the language you have been speaking: "I understand. I\'ll take you off our list. Have a great day, '+call.name+'."');
+    if(!parted&&!parting(lastWords)){const w=closing(args.outcome);if(w)return bye('Say exactly this, warmly, in the language you have been speaking: "'+w+'"');}
     if(!parted&&!parting(lastWords))return bye('Say one short, warm goodbye to '+call.name+' in the language you have been speaking, like "Talk soon, '+call.name+'!" Nothing else.');
     return close(true);}
    working++;
