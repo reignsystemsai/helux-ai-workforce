@@ -4,52 +4,61 @@
 // Two promises: she speaks as soon as the line opens, and she always hangs up.
 const {randomUUID,timingSafeEqual}=require('crypto'),{EventEmitter}=require('events'),twilio=require('twilio'),WebSocket=require('ws');
 const API='https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/dpa-ready',BASE='/api/v1/dpa-ready',FRAME=160;
+// A goodbye is the last sentence she says, never a question ("I can take care of this. What do you need?").
+const parting=t=>/\b(?:good ?bye|bye|talk soon|take care(?! of)|(?:great|good|wonderful) (?:day|night|evening|one)|adi[oó]s|hasta (?:luego|pronto|ma[nñ]ana)|que tengas? (?:un )?(?:buen|excelente|lindo)[^.!?]*)(?![\wáéíóú])[^.!?]*[.!]*\s*$/i.test(String(t||'').trim());
 const same=(a,b)=>{const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||''));return x.length===y.length&&timingSafeEqual(x,y);};
 
 function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBaseUrl,fromNumber,heluxKey,openaiKey,voice='marin',model='gpt-realtime-2.1',fetcher=fetch,Socket=WebSocket}){
  const calls=new Map(),media=new WebSocket.WebSocketServer({noServer:true}),base=String(publicBaseUrl).replace(/\/$/,'');
  async function api(action,body){const r=await fetcher(API,{method:'POST',headers:{'Content-Type':'application/json','x-helux-key':heluxKey},body:JSON.stringify({action:'voice_'+action,...body}),signal:AbortSignal.timeout(12000)});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'Function answered '+r.status);return j;}
  const realtime=()=>new Socket('wss://api.openai.com/v1/realtime?model='+encodeURIComponent(model),{headers:{Authorization:'Bearer '+openaiKey}});
- const audio=(silence,threshold,reply=true)=>({input:{format:{type:'audio/pcmu'},noise_reduction:{type:'near_field'},transcription:{model:'gpt-4o-transcribe'},turn_detection:{type:'server_vad',threshold,prefix_padding_ms:300,silence_duration_ms:silence,create_response:reply,interrupt_response:reply}},output:{format:{type:'audio/pcmu'},voice}});
+ const audio=(silence,threshold,reply=true,heard='A phone call with a home buyer, in English or sometimes Spanish.')=>({input:{format:{type:'audio/pcmu'},noise_reduction:{type:'near_field'},transcription:{model:'gpt-4o-transcribe',prompt:heard},turn_detection:{type:'server_vad',threshold,prefix_padding_ms:300,silence_duration_ms:silence,create_response:reply,interrupt_response:reply}},output:{format:{type:'audio/pcmu'},voice}});
 
  // One Daisy. "line" is the phone (or the practice line): play(base64), clear(), mark(name), hangup().
  function daisy(call,ctx){
-  const ai=realtime(),said=[],early=[],seen=new Set(),muted=new Set();let line=null,ready=false,open=false,active=false,ending=false,closed=false,turns=0,asked=0,stoppedAt=0,live=false,opener,lastWords='',last=false,next=null,quiet,cap,poll,finish,itemId=null,sentMs=0,startedAt=0;
+  const hears='A phone call with '+call.name+', a home buyer, in English or sometimes Spanish. They may say: Hello? Yes, this is '+call.name+'. Speaking. Who is this?';
+  const ai=realtime(),said=[],early=[],seen=new Set(),muted=new Set();let line=null,ready=false,open=false,active=false,ending=false,closed=false,turns=0,asked=0,stoppedAt=0,live=false,opener,lastWords='',last=false,next=null,quiet,cap,poll,finish,itemId=null,sentMs=0,startedAt=0,working=0,parted=false,nudges=0;
   const lags=[],now=()=>new Date().toISOString(),send=e=>{if(ai.readyState===1)ai.send(JSON.stringify(e));};
   const say=words=>send({type:'response.create',response:{instructions:words}});
   const hush=ms=>{clearTimeout(quiet);if(open&&!closed&&!ending)quiet=setTimeout(nobody,ms);};
-  function nobody(){if(closed||ending||active)return hush(4000);if(call.waiting&&asked===0){asked++;say('Say only: "Take your time. I\'m right here." Then wait.');return hush(35000);}
-   if(asked++<(call.waiting?2:1)){say('Say only: "Are you still there?" Then wait.');return hush(9000);}
+  // After a link goes out they are busy with their phone, so she gives them real time before she speaks.
+  const busyWithPhone=()=>call.waiting||call.texted;
+  function nobody(){if(closed||ending||active)return hush(4000);if(busyWithPhone()&&asked===0){asked++;const first=!nudges++&&!call.waiting;say(first?'Say only: "Take your time. Texts can be slow." Then wait.':'Say only: "Take your time. I\'m right here." Then wait.');return hush(call.waiting?35000:25000);}
+   if(asked++<(busyWithPhone()?2:1)){say('Say only: "Are you still there?" Then wait.');return hush(9000);}
    bye('Say only: "I\'ll let you go for now. Talk soon!"');}
+  // She said goodbye, so the call is over: no second goodbye and no "are you still there?".
+  function close(told){if(!told)api('tool',{call_id:call.id,name:'end_call',args:{outcome:call.texted||call.waiting?'link_sent':'said_goodbye'}}).catch(()=>{});ending=last=true;clearTimeout(quiet);clearInterval(poll);clearTimeout(finish);finish=setTimeout(hang,15000);if(!active)line?.mark('bye');}
   // The last thing she says is spoken by itself, with no tools, and the line closes when it has played.
   function bye(words){ending=true;clearTimeout(quiet);clearInterval(poll);clearTimeout(finish);finish=setTimeout(hang,20000);if(active){next=words;return;}last=true;send({type:'response.create',response:{instructions:words,tool_choice:'none'}});}
   function hang(){if(closed)return;clearTimeout(finish);line?.hangup();}
   async function tool(e){if(seen.has(e.call_id))return;seen.add(e.call_id);let args={},out;try{args=JSON.parse(e.arguments||'{}');}catch{}
    if(e.name==='end_call'){if(ending)return;api('tool',{call_id:call.id,name:e.name,args}).catch(()=>{});said.push({role:'system',text:'end_call '+(args.outcome||''),at:now()});
     if(args.outcome==='stopped'&&!/off (?:our|the) list|lista/i.test(lastWords))return bye('Say exactly this, kindly, in the language you have been speaking: "I understand. I\'ll take you off our list. Have a great day, '+call.name+'."');
-    if(!/\b(?:bye|great day|talk soon|take care|buen d[ií]a|adi[oó]s|hasta)\b/i.test(lastWords))return bye('Say one short, warm goodbye to '+call.name+' in the language you have been speaking, like "Talk soon, '+call.name+'!" Nothing else.');
-    ending=last=true;clearTimeout(quiet);clearInterval(poll);clearTimeout(finish);finish=setTimeout(hang,15000);if(!active)line?.mark('bye');return;}
+    if(!parted&&!parting(lastWords))return bye('Say one short, warm goodbye to '+call.name+' in the language you have been speaking, like "Talk soon, '+call.name+'!" Nothing else.');
+    return close(true);}
+   working++;
    try{out=await api('tool',{call_id:call.id,name:e.name,args});}catch(err){out={error:'That did not go through.'};console.error('DPA ready tool:',e.name,err.message);}
+   working--;
    said.push({role:'system',text:e.name+' '+JSON.stringify(args)+' → '+JSON.stringify(out),at:now()});
-   if(e.name==='send_link'&&call.kind==='handoff'&&out.sent){call.waiting=true;watch();}
-   send({type:'conversation.item.create',item:{type:'function_call_output',call_id:e.call_id,output:JSON.stringify(out)}});if(!closed&&!ending)call.owe=true;if(!active&&call.owe){call.owe=false;send({type:'response.create'});}}
+   if(e.name==='send_link'&&out.sent){if(call.kind==='handoff'){call.waiting=true;watch();}else call.texted=true;}
+   send({type:'conversation.item.create',item:{type:'function_call_output',call_id:e.call_id,output:JSON.stringify(out)}});if(parted&&!active&&!working&&!ending&&!closed)return close();if(!closed&&!ending)call.owe=true;if(!active&&call.owe){call.owe=false;send({type:'response.create'});}}
   // While they choose a time, look every two seconds so she can confirm it herself.
   function watch(){clearInterval(poll);let busy=false;poll=setInterval(async()=>{if(busy||closed||ending)return;busy=true;try{const b=await api('tool',{call_id:call.id,name:'check_booking',args:{}});if(b.booked){clearInterval(poll);call.waiting=false;said.push({role:'system',text:'They booked '+b.when,at:now()});api('tool',{call_id:call.id,name:'end_call',args:{outcome:'booked'}}).catch(()=>{});bye('Say exactly this, warmly, in the language you have been speaking: "Perfect, I see you\'re booked for '+b.when+'. Thank you for your time today. You\'re one step closer to becoming a homeowner. Have a great day, '+call.name+'!"');}}catch{}busy=false;},2000);}
-  ai.on('open',()=>send({type:'session.update',session:{type:'realtime',model,output_modalities:['audio'],reasoning:{effort:'minimal'},instructions:ctx.instructions,tools:ctx.tools,tool_choice:'auto',audio:audio(550,.6,false)}}));
+  ai.on('open',()=>send({type:'session.update',session:{type:'realtime',model,output_modalities:['audio'],reasoning:{effort:'minimal'},instructions:ctx.instructions,tools:ctx.tools,tool_choice:'auto',audio:audio(550,.6,false,hears)}}));
   ai.on('message',raw=>{let m;try{m=JSON.parse(raw);}catch{return;}
    if(m.type==='session.updated'&&!ready){ready=true;say('Say exactly this and nothing else: "Hi, is this '+call.name+'?"');}
-   if(m.type==='response.created'){active=true;lastWords='';sentMs=0;startedAt=0;}
+   if(m.type==='response.created'){active=true;lastWords='';parted=false;sentMs=0;startedAt=0;}
    // This model likes to speak its thinking first ("commentary"). Buyers never hear that part.
    if(m.type==='response.output_item.added'&&m.item?.phase==='commentary')muted.add(m.item.id);
    if(m.item_id&&muted.has(m.item_id)&&/^response\.output_audio/.test(m.type)){if(m.type==='response.output_audio_transcript.done')said.push({role:'system',text:'(muted) '+m.transcript,at:now()});return;}
    if(m.type==='response.output_audio.delta'){itemId=m.item_id;sentMs+=Buffer.byteLength(m.delta,'base64')/8;if(open){if(!startedAt){startedAt=Date.now();if(stoppedAt){lags.push(Date.now()-stoppedAt);stoppedAt=0;}}line.play(m.delta);}else early.push(m.delta);}
-   if(m.type==='input_audio_buffer.speech_started'){clearTimeout(quiet);asked=0;if(!ending&&live){line?.clear();if(active&&itemId&&startedAt)send({type:'conversation.item.truncate',item_id:itemId,content_index:0,audio_end_ms:Math.max(0,Math.min(sentMs,Date.now()-startedAt))|0});}}
+   if(m.type==='input_audio_buffer.speech_started'){clearTimeout(quiet);asked=0;parted=false;if(!ending&&live){line?.clear();if(active&&itemId&&startedAt)send({type:'conversation.item.truncate',item_id:itemId,content_index:0,audio_end_ms:Math.max(0,Math.min(sentMs,Date.now()-startedAt))|0});}}
    if(m.type==='input_audio_buffer.speech_stopped'){turns++;if(live)stoppedAt=Date.now();else greet();}
    if(m.type==='conversation.item.input_audio_transcription.completed'&&m.transcript?.trim())said.push({role:'buyer',text:m.transcript.trim(),at:now()});
    if(m.type==='response.output_audio_transcript.done')lastWords+=' '+(m.transcript||'');
    if(m.type==='response.output_audio_transcript.done'&&m.transcript?.trim())said.push({role:'daisy',text:m.transcript.trim(),at:now()});
    if(m.type==='response.function_call_arguments.done')void tool(m);
-   if(m.type==='response.done'){active=false;if(next){const w=next;next=null;bye(w);}else if(last)line?.mark('bye');else if(ending)return;else if(call.owe){call.owe=false;send({type:'response.create'});}else hush(Math.max(0,startedAt?startedAt+sentMs-Date.now():0)+(call.waiting?25000:8000));}
+   if(m.type==='response.done'){active=false;if(!ending&&open&&m.response?.status!=='cancelled'&&parting(lastWords)){parted=true;if(!working)return close();return;}if(next){const w=next;next=null;bye(w);}else if(last)line?.mark('bye');else if(ending)return;else if(call.owe){call.owe=false;send({type:'response.create'});}else hush(Math.max(0,startedAt?startedAt+sentMs-Date.now():0)+(call.waiting?25000:call.texted?20000:8000));}
    if(m.type==='error')console.error('DPA ready voice:',m.error?.code||m.error?.message||'unknown');});
   ai.on('error',e=>{console.error('DPA ready voice connection:',e.message);hang();});
   ai.on('close',()=>{if(!closed)hang();});
@@ -100,4 +109,4 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   ws.on('close',()=>void call?.daisy.end());});
  return {attach:ws=>media.emit('connection',ws),peek:id=>({id,t:calls.get(id)?.token}),handleUpgrade(req,socket,head){if(new URL(req.url,'http://x').pathname!==BASE+'/media')return false;media.handleUpgrade(req,socket,head,ws=>media.emit('connection',ws,req));return true;}};
 }
-module.exports={registerDpaReady};
+module.exports={registerDpaReady,parting};
