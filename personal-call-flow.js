@@ -53,7 +53,9 @@ const justHello=text=>/^(?:(?:hello|hi|hey|yes|yeah|hola|bueno|alo|si) ?)+$/.tes
 /** A phone answering for its owner: it wants a name and reason, then decides whether to ring through. */
 const asksWhoIsCalling=text=>/\b(?:record|state|say|tell me|give) (?:your|the) name\b|\bname and (?:the )?reason\b|\breason (?:for|you(?: a|')?re) calling\b|\b(?:who is|whos) calling\b|\bcall(?:er)? screening\b|\bscreening (?:this|your|the) call\b|\bsee if (?:this|that|the) person is available\b|\bperson youre calling\b[^.]*\bscreen/.test(plain(text));
 const screenerWaiting=text=>/^(?:(?:ok|okay|great|thanks|thank you|got it|one moment|please|just|now|stay on the line|remain on the line|hold(?: on)?(?: the line)?|wait|while i (?:try to )?(?:connect|reach|check)\b.*|(?:im |ill )?(?:connecting|checking|try to connect)\b.*|i(?:ll| will) see if .*)(?: |$))+$/.test(plain(text));
+/** Doug's message already asks if they want to share something, so the closing line needs different words. */
+const alreadyAsks=text=>(String(text||'').match(/[^.!?]*\?/g)||[]).some(q=>/\b(?:anything|something|a message|algo|algun mensaje)\b.*\b(?:share|tell|say|pass|send|know|give|compartir|decir|digas|diga|sepa)\b/.test(plain(q)));
 /** Sounds people make while thinking. */
 const justThinking=text=>/^(?:(?:um+|uh+|hm+|mm+|er+|ah+|eh+|este) ?)+$/.test(plain(text));
 function audioFrames(base64,size=4000){const audio=Buffer.from(base64,'base64'),out=[];for(let i=0;i<audio.length;i+=size)out.push(audio.subarray(i,i+size).toString('base64'));return out;}
-module.exports={isBusinessCall,withoutIntro,createPickupListener,isClosingQuestion,nothingToShare,afterQuiet,quietDelay,onHold,justYes,agrees,justHello,justThinking,asksWhoIsCalling,screenerWaiting,audioFrames,loudness};
+module.exports={isBusinessCall,withoutIntro,createPickupListener,isClosingQuestion,nothingToShare,afterQuiet,quietDelay,onHold,justYes,agrees,justHello,justThinking,asksWhoIsCalling,screenerWaiting,alreadyAsks,audioFrames,loudness};
