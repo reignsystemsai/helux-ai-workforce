@@ -50,5 +50,7 @@ const justYes=text=>/^(?:(?:um|uh|oh|well|okay|ok) )*(?:yes|yeah|yep|yup|sure|i 
 const agrees=text=>/^(?:(?:yes|yeah|yep|yup|correct|right|exactly|perfect|great|okay|ok|sounds good|thats (?:right|correct|it|all|perfect|good)|you got it|thank you|thanks|you too|si|correcto|perfecto|gracias|asi es)(?: |$))+(?:daisy|so much|very much)?$/.test(plain(text));
 /** A bare "Hello?" while she is already greeting needs no reply. */
 const justHello=text=>/^(?:(?:hello|hi|hey|yes|yeah|hola|bueno|alo|si) ?)+$/.test(plain(text));
+/** Sounds people make while thinking. */
+const justThinking=text=>/^(?:(?:um+|uh+|hm+|mm+|er+|ah+|eh+|este) ?)+$/.test(plain(text));
 function audioFrames(base64,size=4000){const audio=Buffer.from(base64,'base64'),out=[];for(let i=0;i<audio.length;i+=size)out.push(audio.subarray(i,i+size).toString('base64'));return out;}
-module.exports={isBusinessCall,withoutIntro,createPickupListener,isClosingQuestion,nothingToShare,afterQuiet,quietDelay,onHold,justYes,agrees,justHello,audioFrames,loudness};
+module.exports={isBusinessCall,withoutIntro,createPickupListener,isClosingQuestion,nothingToShare,afterQuiet,quietDelay,onHold,justYes,agrees,justHello,justThinking,audioFrames,loudness};

@@ -113,3 +113,17 @@ test('On hold: Daisy waits quietly instead of closing or hanging up',async()=>{
  assert.equal(flow.quietDelay('talking','Of course.','Please hold.'),55000);assert.equal(flow.quietDelay('talking','Of course.','Seven works.'),12000);
  assert.equal(flow.afterQuiet('talking','Of course.','close').line,'Are you still there?');assert.equal(flow.afterQuiet('talking','Are you still there?','close').hangUp,true);p.socket.close();
 });
+
+test('Personal call: "Um" is thinking, not an answer, so she never asks twice',async()=>{
+ const p=await personalCall({text:'Dinner is at 8 p.m.'});await event(p.ai,{type:'session.updated'});await p.hear(SILENT,36);await event(p.socket,{event:'mark',mark:{name:'personal-opening'}});
+ await p.client("Oh, okay. 8 sounds good. I'll be there on time.",'ok');await tick(5);const n=p.said().length;
+ assert.match(p.said().at(-1),/Never ask permission to pass something along/);assert.ok(p.said().at(-1).includes(CLOSING));
+ await p.client('Um','um');await tick(5);assert.equal(p.said().length,n,'no second reply');p.socket.close();
+});
+test('Personal call: an "Um" that cuts her off does not leave her silent',async()=>{
+ const p=await personalCall();await event(p.ai,{type:'session.updated'});await p.hear(SILENT,36);await event(p.socket,{event:'mark',mark:{name:'personal-opening'}});
+ await p.client('Sounds good to me.','ok');await tick(5);const n=p.said().length;
+ await event(p.ai,{type:'response.created'});await event(p.ai,{type:'input_audio_buffer.speech_started'});await event(p.ai,{type:'response.done',response:{status:'cancelled'}});await event(p.ai,{type:'input_audio_buffer.speech_stopped'});
+ await event(p.ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'um',transcript:'Um...'});await tick(5);
+ assert.equal(p.said().length,n+1);assert.equal(p.said().at(-1),p.said().at(-2));p.socket.close();
+});
