@@ -22,16 +22,17 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   const say=words=>send({type:'response.create',response:{instructions:words}});
   const hush=ms=>{clearTimeout(quiet);if(open&&!closed&&!ending)quiet=setTimeout(nobody,ms);};
   // After a link goes out they are busy with their phone, so she gives them real time before she speaks.
-  const busyWithPhone=()=>call.waiting||call.texted;
-  function nobody(){if(closed||ending||active)return hush(4000);if(busyWithPhone()&&asked===0){asked++;const first=!nudges++&&!call.waiting;say(first?'Say only: "Take your time. Texts can be slow." Then wait.':'Say only: "Take your time. I\'m right here." Then wait.');return hush(call.waiting?35000:25000);}
+  const busyWithPhone=()=>call.waiting||call.texted||(call.kind==='newtime'&&turns>2);
+  function nobody(){if(closed||ending||active)return hush(4000);if(busyWithPhone()&&asked===0){asked++;const first=!nudges++&&call.texted;say(first?'Say only: "Take your time. Texts can be slow." Then wait.':'Say only: "Take your time. I\'m right here." Then wait.');return hush(call.waiting?35000:25000);}
    if(asked++<(busyWithPhone()?2:1)){say('Say only: "Are you still there?" Then wait.');return hush(9000);}
    bye('Say only: "I\'ll let you go for now. Talk soon!"');}
   // Sometimes she reaches for the phone before her closing words. Then the closing words are given to her.
   function closing(outcome){const before=[...said].reverse().find(x=>x.role==='daisy')?.text||'',end=' Talk soon, '+call.name+'!';
    if(/own pace|left off|call you|works best for you|all I needed|\ball set\b|a tu ritmo|te llamo/i.test(before))return '';
+   if(outcome==='booked'||outcome==='stopped')return '';
    if(outcome==='callback')return "Got it, I'll call you then."+(call.texted?" The link is in your texts too, so you have it.":'')+end;
    if(outcome==='spoke')return "Perfect, that's all I needed. Thank you, "+call.name+". Have a great day!";
-   if(outcome==='link_sent'&&call.texted)return (call.kind==='checkin'?'Pick the time that works best for you.':call.kind==='finish'?"Perfect. It's saved right where you left off.":"Perfect. Go at your own pace, and it saves as you go. Once it's in, we'll get you booked with a realtor.")+end;
+   if(outcome==='link_sent'&&call.texted)return (call.kind==='checkin'||call.kind==='newtime'?'Pick the time that works best for you.':call.kind==='finish'?"Perfect. It's saved right where you left off.":"Perfect. Go at your own pace, and it saves as you go. Once it's in, we'll get you booked with a realtor.")+end;
    return '';}
   // She said goodbye, so the call is over: no second goodbye and no "are you still there?".
   function close(told){if(!told)api('tool',{call_id:call.id,name:'end_call',args:{outcome:call.texted||call.waiting?'link_sent':'said_goodbye'}}).catch(()=>{});ending=last=true;clearTimeout(quiet);clearInterval(poll);clearTimeout(finish);finish=setTimeout(hang,15000);if(!active)line?.mark('bye');}
@@ -72,7 +73,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
    if(m.type==='response.output_audio_transcript.done')lastWords+=' '+(m.transcript||'');
    if(m.type==='response.output_audio_transcript.done'&&m.transcript?.trim())said.push({role:'daisy',text:m.transcript.trim(),at:now()});
    if(m.type==='response.function_call_arguments.done')void tool(m);
-   if(m.type==='response.done'){active=false;if(!ending&&open&&m.response?.status!=='cancelled'&&parting(lastWords)){parted=true;if(!working)return close();return;}if(next){const w=next;next=null;bye(w);}else if(last)line?.mark('bye');else if(ending)return;else if(call.owe){call.owe=false;send({type:'response.create'});}else hush(Math.max(0,startedAt?startedAt+sentMs-Date.now():0)+(call.waiting?25000:call.texted?20000:8000));}
+   if(m.type==='response.done'){active=false;if(!ending&&open&&m.response?.status!=='cancelled'&&parting(lastWords)){parted=true;if(!working)return close();return;}if(next){const w=next;next=null;bye(w);}else if(last)line?.mark('bye');else if(ending)return;else if(call.owe){call.owe=false;send({type:'response.create'});}else hush(Math.max(0,startedAt?startedAt+sentMs-Date.now():0)+(call.waiting?25000:busyWithPhone()?20000:8000));}
    if(m.type==='error')console.error('DPA ready voice:',m.error?.code||m.error?.message||'unknown');});
   ai.on('error',e=>{console.error('DPA ready voice connection:',e.message);hang();});
   ai.on('close',()=>{if(!closed)hang();});
