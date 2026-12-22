@@ -7630,8 +7630,12 @@ const medicareVoice = process.env.MEDICARE_VOICE_ENABLED === 'false'
 
 const aiBuilderVoice = require('./ai-builder').registerAiBuilder({app,twilioClient,authToken:TWILIO_AUTH_TOKEN,accountSid:TWILIO_ACCOUNT_SID,publicBaseUrl:PUBLIC_BASE_URL,openaiKey:OPENAI_API_KEY,heluxKey:HELUX_API_KEY,voice:process.env.MEDICARE_OPENAI_VOICE || OPENAI_VOICE,model:OPENAI_REALTIME_MODEL});
 
+// Daisy for 100% ready buyers: isolated module, own routes. See dpa-ready/index.js.
+const dpaReadyVoice = require('./dpa-ready').registerDpaReady({app,authenticateHelux,twilioClient,authToken:TWILIO_AUTH_TOKEN,publicBaseUrl:PUBLIC_BASE_URL,fromNumber:TWILIO_FROM_NUMBER,heluxKey:HELUX_API_KEY,openaiKey:OPENAI_API_KEY,voice:OPENAI_VOICE,model:OPENAI_REALTIME_MODEL});
+
 server.on("upgrade", (request, socket, head) => {
   try {
+    if (dpaReadyVoice.handleUpgrade(request, socket, head)) return;
     if (aiBuilderVoice.handleUpgrade(request, socket, head)) return;
     if (medicareVoice.handleUpgrade(request, socket, head)) return;
     if (managerCalls.handleUpgrade(request, socket, head)) return;
