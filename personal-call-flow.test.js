@@ -147,3 +147,15 @@ test('Call screening wording, and ordinary replies that are not screening',()=>{
  for(const x of ['Thanks.','Thank you. Please stay on the line.','One moment please'])assert.ok(flow.screenerWaiting(x),x);
  for(const x of ['Hello?','Hi Daisy','Thanks, who is this'])assert.ok(!flow.screenerWaiting(x),x);
 });
+
+test('Personal call: when Doug\'s message already asks for a reply, the closing uses different words',async()=>{
+ const p=await personalCall({text:"Doug says thanks, Mom, and he loves you. Is there anything you'd like to share with Doug?"});await event(p.ai,{type:'session.updated'});await p.hear(SILENT,36);await event(p.socket,{event:'mark',mark:{name:'personal-opening'}});
+ await p.client('Tell him I love him too.','r');await tick(5);
+ assert.ok(p.said().at(-1).includes('Got it. Anything else you want Doug to know before I let you go?'));assert.ok(!p.said().at(-1).includes(CLOSING));
+ await p.daisy("I'll tell him. Got it. Anything else you want Doug to know before I let you go?",'c');await p.client("No, that's it.",'n');await tick(5);
+ assert.ok(p.said().at(-1).includes(BYE));p.socket.close();
+});
+test('Only a question about sharing something changes the closing line',()=>{
+ assert.ok(flow.alreadyAsks("Is there anything you want to tell Doug?"));
+ for(const x of ['Dinner is at 8.','What time is dinner?','Can you share the address?'])assert.ok(!flow.alreadyAsks(x),x);
+});
