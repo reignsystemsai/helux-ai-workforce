@@ -17,7 +17,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   const ai=realtime(),said=[],early=[],seen=new Set(),muted=new Set();let line=null,ready=false,open=false,active=false,ending=false,closed=false,turns=0,asked=0,stoppedAt=0,live=false,opener,lastWords='',last=false,next=null,quiet,cap,poll,finish,itemId=null,sentMs=0,startedAt=0;
   const lags=[],now=()=>new Date().toISOString(),send=e=>{if(ai.readyState===1)ai.send(JSON.stringify(e));};
   const say=words=>send({type:'response.create',response:{instructions:words}});
-  const hush=ms=>{clearTimeout(quiet);if(!closed&&!ending)quiet=setTimeout(nobody,ms);};
+  const hush=ms=>{clearTimeout(quiet);if(open&&!closed&&!ending)quiet=setTimeout(nobody,ms);};
   function nobody(){if(closed||ending||active)return hush(4000);if(call.waiting&&asked===0){asked++;say('Say only: "Take your time. I\'m right here." Then wait.');return hush(35000);}
    if(asked++<(call.waiting?2:1)){say('Say only: "Are you still there?" Then wait.');return hush(9000);}
    bye('Say only: "I\'ll let you go for now. Talk soon!"');}
