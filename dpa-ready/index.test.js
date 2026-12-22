@@ -46,3 +46,6 @@ for(const [title,answer,told] of [['she talks while the text is still sending',{
  s.say({type:'response.created'});s.say({type:'response.function_call_arguments.done',name:'send_link',call_id:'9',arguments:'{}'});s.say({type:'response.done'});await wait(300);
  assert.match(s.sent.find(x=>x.item?.type==='function_call_output').item.output,/sending/);assert.equal(s.sent.at(-1).type,'response.create');await wait(300);
  assert.equal(s.sent.filter(x=>x.item?.role==='system').length,told);ws.close();await wait(5);});
+
+test('on a check-in, "we had a call set" does not cost them the thank you',async()=>{const r=rig(),{s,ws}=await onLine(r);speak(s,'We had a call set with you today. Did you get to speak with one of our representatives?');
+ s.say({type:'response.created'});s.say({type:'response.function_call_arguments.done',name:'end_call',call_id:'11',arguments:'{"outcome":"spoke"}'});s.say({type:'response.done'});await wait(5);assert.match(s.sent.at(-1).response.instructions,/all I needed/);ws.close();await wait(5);});
