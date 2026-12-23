@@ -97,7 +97,7 @@ test('Daisy knows a personal call from a business call and introduces herself on
  assert.equal(said,"Hi! This is Daisy, Doug's digital assistant. I would like to book a table for two on Friday at seven.");
  assert.match(p.ai.sent[0].session.instructions,/PERSONAL call for Doug/);p.socket.close();
  const b=await personalCall({text:'Your PREPHUB plan is ready and Doug wants to go over your down payment options.'});
- await b.hear(SILENT,36);assert.match(b.c.transcript[0].text,/^Hi! This is Daisy with DPA Help Center\. Your PREPHUB plan/);assert.match(b.ai.sent[0].session.instructions,/BUSINESS call/);b.socket.close();
+ await b.hear(SILENT,36);assert.match(b.c.transcript[0].text,/^Hi! This is Daisy from the Down Payment Assistance Help Center\. Your PREPHUB plan/);assert.match(b.ai.sent[0].session.instructions,/BUSINESS call/);b.socket.close();
  assert.equal(flow.isBusinessCall('Tell my mom I will call her tonight'),false);assert.equal(flow.isBusinessCall('Ask the inspector if he can come Tuesday'),false);
 });
 test('Restaurant call: she keeps working on the booking instead of closing early',async()=>{
@@ -158,4 +158,13 @@ test('Personal call: when Doug\'s message already asks for a reply, the closing 
 test('Only a question about sharing something changes the closing line',()=>{
  assert.ok(flow.alreadyAsks("Is there anything you want to tell Doug?"));
  for(const x of ['Dinner is at 8.','What time is dinner?','Can you share the address?'])assert.ok(!flow.alreadyAsks(x),x);
+});
+
+test('Direct call: "No, that\'s it" ends the call even while a recording is running and cannot be stopped',async()=>{
+ const p=await personalCall({text:'You were asking about down payment assistance. Has anyone from our team spoken with you since?'});
+ p.c.payload.caller_settings={version:11,settings:{recording_mode:'owner_managed',script_delivery:'verbatim',voice:'marin'}};p.c.recording_sid='RE'+'a'.repeat(32);
+ await event(p.ai,{type:'session.updated'});await p.hear(SILENT,36);
+ assert.match(p.c.transcript[0].text,/^Hi! This is Daisy from the Down Payment Assistance Help Center\. You were asking/);
+ await p.client('No','a1');await p.daisy(CLOSING,'d1');await p.client("No, that's it, thank you.",'a2');await tick(5);
+ assert.ok(p.said().some(x=>x.includes(BYE)),'she says goodbye');assert.ok(!p.c.result.recording_declined,'a plain no is not about recording');p.socket.close();
 });
