@@ -27,7 +27,8 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
    if(asked++<(busyWithPhone()?2:1)){say('Say only: "Are you still there?" Then wait.');return hush(9000);}
    bye('Say only: "I\'ll let you go for now. Talk soon!"');}
   // Sometimes she reaches for the phone before her closing words. Then the closing words are given to her.
-  function closing(outcome){if(call.kind==='realtor')return '';
+  function closing(outcome){if(ctx.closings){ // the script brings its own last words; the news is always said before a goodbye
+    const c=ctx.closings,told=said.some(x=>x.role==='daisy'&&ctx.news&&new RegExp(ctx.news,'i').test(x.text));return outcome==='told'&&!told&&c.untold||c[outcome]||'';}
    const before=[...said].reverse().find(x=>x.role==='daisy')?.text||'',end=' Talk soon, '+call.name+'!';
    if(outcome==='booked')return !call.booked||before.includes(call.booked)?'':"Perfect, I see you're "+(call.kind==='handoff'?"booked for "+call.booked+". Thank you for your time today. You're one step closer to becoming a homeowner. Have a great day, "+call.name+'!':'set for '+call.booked+'.'+end);
    if(/own pace|left off|call you|works best for you|all I needed|whenever you're ready|confirmation text|\ball set\b|a tu ritmo|te llamo/i.test(before))return '';
@@ -45,7 +46,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   function hang(){if(closed)return;clearTimeout(finish);line?.hangup();}
   async function tool(e){if(seen.has(e.call_id))return;seen.add(e.call_id);let args={},out;try{args=JSON.parse(e.arguments||'{}');}catch{}
    if(e.name==='end_call'){if(ending)return;api('tool',{call_id:call.id,name:e.name,args}).catch(()=>{});said.push({role:'system',text:'end_call '+(args.outcome||''),at:now()});
-    if(args.outcome==='stopped'&&call.kind!=='realtor'&&!/off (?:our|the) list|lista/i.test(lastWords))return bye('Say exactly this, kindly, in the language you have been speaking: "I understand. I\'ll take you off our list. Have a great day, '+call.name+'."');
+    if(args.outcome==='stopped'&&!ctx.closings&&!/off (?:our|the) list|lista/i.test(lastWords))return bye('Say exactly this, kindly, in the language you have been speaking: "I understand. I\'ll take you off our list. Have a great day, '+call.name+'."');
     if(!parted&&!parting(lastWords)){const w=closing(args.outcome);if(w)return bye('Say exactly this, warmly, in the language you have been speaking: "'+w+'"');}
     if(!parted&&!parting(lastWords))return bye('Say one short, warm goodbye to '+call.name+' in the language you have been speaking, like "Talk soon, '+call.name+'!" Nothing else.');
     return close(true);}
