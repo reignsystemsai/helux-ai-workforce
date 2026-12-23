@@ -3,12 +3,12 @@
 // Wording, tools and the contact lock live in the DPA Help Center "dpa-ready" function.
 // Two promises: she speaks as soon as the line opens, and she always hangs up.
 const {randomUUID,timingSafeEqual}=require('crypto'),{EventEmitter}=require('events'),twilio=require('twilio'),WebSocket=require('ws');
-const API='https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/dpa-ready',BASE='/api/v1/dpa-ready',FRAME=160;
+const DEFAULT_API='https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/dpa-ready',DEFAULT_BASE='/api/v1/dpa-ready',FRAME=160;
 // A goodbye is the last sentence she says, never a question ("I can take care of this. What do you need?").
 const parting=t=>/\b(?:good ?bye|bye|talk soon|take care(?! of)|(?:great|good|wonderful) (?:day|night|evening|one)|adi[oó]s|hasta (?:luego|pronto|ma[nñ]ana)|que tengas? (?:un )?(?:buen|excelente|lindo)[^.!?]*)(?![\wáéíóú])[^.!?]*[.!]*\s*$/i.test(String(t||'').trim());
 const same=(a,b)=>{const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||''));return x.length===y.length&&timingSafeEqual(x,y);};
 
-function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBaseUrl,fromNumber,heluxKey,openaiKey,voice='marin',model='gpt-realtime-2.1',fetcher=fetch,Socket=WebSocket}){
+function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBaseUrl,fromNumber,heluxKey,openaiKey,voice='marin',model='gpt-realtime-2.1',fetcher=fetch,Socket=WebSocket,API=DEFAULT_API,BASE=DEFAULT_BASE}){
  const calls=new Map(),media=new WebSocket.WebSocketServer({noServer:true}),base=String(publicBaseUrl).replace(/\/$/,'');
  async function api(action,body){const r=await fetcher(API,{method:'POST',headers:{'Content-Type':'application/json','x-helux-key':heluxKey},body:JSON.stringify({action:'voice_'+action,...body}),signal:AbortSignal.timeout(12000)});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'Function answered '+r.status);return j;}
  const realtime=()=>new Socket('wss://api.openai.com/v1/realtime?model='+encodeURIComponent(model),{headers:{Authorization:'Bearer '+openaiKey}});
@@ -16,7 +16,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
 
  // One Daisy. "line" is the phone (or the practice line): play(base64), clear(), mark(name), hangup().
  function daisy(call,ctx){
-  const hears='A phone call with '+call.name+', a home buyer, in English or sometimes Spanish. They may say: Hello? Yes, this is '+call.name+'. Speaking. Who is this?';
+  const hears='A phone call with '+call.name+(call.kind==='realtor'?', a real estate agent':', a home buyer')+', in English or sometimes Spanish. They may say: Hello? Yes, this is '+call.name+'. Speaking. Who is this?';
   const ai=realtime(),said=[],early=[],seen=new Set(),muted=new Set();let line=null,ready=false,open=false,active=false,ending=false,closed=false,turns=0,asked=0,stoppedAt=0,live=false,opener,lastWords='',last=false,next=null,quiet,cap,poll,finish,itemId=null,sentMs=0,startedAt=0,working=0,parted=false,nudges=0;
   const lags=[],now=()=>new Date().toISOString(),send=e=>{if(ai.readyState===1)ai.send(JSON.stringify(e));};
   const say=words=>send({type:'response.create',response:{instructions:words}});
@@ -27,7 +27,8 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
    if(asked++<(busyWithPhone()?2:1)){say('Say only: "Are you still there?" Then wait.');return hush(9000);}
    bye('Say only: "I\'ll let you go for now. Talk soon!"');}
   // Sometimes she reaches for the phone before her closing words. Then the closing words are given to her.
-  function closing(outcome){const before=[...said].reverse().find(x=>x.role==='daisy')?.text||'',end=' Talk soon, '+call.name+'!';
+  function closing(outcome){if(call.kind==='realtor')return '';
+   const before=[...said].reverse().find(x=>x.role==='daisy')?.text||'',end=' Talk soon, '+call.name+'!';
    if(outcome==='booked')return !call.booked||before.includes(call.booked)?'':"Perfect, I see you're "+(call.kind==='handoff'?"booked for "+call.booked+". Thank you for your time today. You're one step closer to becoming a homeowner. Have a great day, "+call.name+'!':'set for '+call.booked+'.'+end);
    if(/own pace|left off|call you|works best for you|all I needed|whenever you're ready|confirmation text|\ball set\b|a tu ritmo|te llamo/i.test(before))return '';
    if(outcome==='stopped')return '';
@@ -44,7 +45,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   function hang(){if(closed)return;clearTimeout(finish);line?.hangup();}
   async function tool(e){if(seen.has(e.call_id))return;seen.add(e.call_id);let args={},out;try{args=JSON.parse(e.arguments||'{}');}catch{}
    if(e.name==='end_call'){if(ending)return;api('tool',{call_id:call.id,name:e.name,args}).catch(()=>{});said.push({role:'system',text:'end_call '+(args.outcome||''),at:now()});
-    if(args.outcome==='stopped'&&!/off (?:our|the) list|lista/i.test(lastWords))return bye('Say exactly this, kindly, in the language you have been speaking: "I understand. I\'ll take you off our list. Have a great day, '+call.name+'."');
+    if(args.outcome==='stopped'&&call.kind!=='realtor'&&!/off (?:our|the) list|lista/i.test(lastWords))return bye('Say exactly this, kindly, in the language you have been speaking: "I understand. I\'ll take you off our list. Have a great day, '+call.name+'."');
     if(!parted&&!parting(lastWords)){const w=closing(args.outcome);if(w)return bye('Say exactly this, warmly, in the language you have been speaking: "'+w+'"');}
     if(!parted&&!parting(lastWords))return bye('Say one short, warm goodbye to '+call.name+' in the language you have been speaking, like "Talk soon, '+call.name+'!" Nothing else.');
     return close(true);}
