@@ -7636,10 +7636,14 @@ const dpaReadyVoice = require('./dpa-ready').registerDpaReady({app,authenticateH
 // Daisy's client updates to realtors (RealtorLeve BDM teams): same voice engine, its own routes and its own script in the DPA Help Center "bdm" function.
 const bdmRealtorVoice = require('./dpa-ready').registerDpaReady({app,authenticateHelux,twilioClient,authToken:TWILIO_AUTH_TOKEN,publicBaseUrl:PUBLIC_BASE_URL,fromNumber:TWILIO_FROM_NUMBER,heluxKey:HELUX_API_KEY,openaiKey:OPENAI_API_KEY,voice:OPENAI_VOICE,model:OPENAI_REALTIME_MODEL,API:'https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/bdm',BASE:'/api/v1/bdm-realtor'});
 
+// Daisy on the call journey (Manager > Scripts): same voice engine, its own routes. Words, rhythm and permission live in the DPA Help Center "daisy-journey" function.
+const journeyVoice = require('./dpa-ready').registerDpaReady({app,authenticateHelux,twilioClient,authToken:TWILIO_AUTH_TOKEN,publicBaseUrl:PUBLIC_BASE_URL,fromNumber:TWILIO_FROM_NUMBER,heluxKey:HELUX_API_KEY,openaiKey:OPENAI_API_KEY,voice:OPENAI_VOICE,model:OPENAI_REALTIME_MODEL,API:'https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/daisy-journey',BASE:'/api/v1/journey'});
+
 server.on("upgrade", (request, socket, head) => {
   try {
     if (dpaReadyVoice.handleUpgrade(request, socket, head)) return;
     if (bdmRealtorVoice.handleUpgrade(request, socket, head)) return;
+    if (journeyVoice.handleUpgrade(request, socket, head)) return;
     if (aiBuilderVoice.handleUpgrade(request, socket, head)) return;
     if (medicareVoice.handleUpgrade(request, socket, head)) return;
     if (managerCalls.handleUpgrade(request, socket, head)) return;
