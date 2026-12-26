@@ -30,6 +30,10 @@ async function onLine(r){await dial(r);const s=await live(r);const ws=Object.ass
 const speak=(s,t)=>{s.say({type:'response.created'});s.say({type:'response.output_audio_transcript.done',transcript:t});s.say({type:'response.done',response:{status:'completed'}});};
 test('a goodbye is a goodbye, and a question is not',()=>{for(const t of ['Talk soon, Doug!','Great. Go at your own pace. Talk soon, Doug! Goodbye.','Have a great day, Doug.','¡Que tengas un buen día, Doug!','Hasta luego.'])assert.ok(parting(t),t);
  for(const t of ['I can take care of this with you right now. What do you need?','Got it. I will take care of that.','Talk soon? Or later today?','Take your time.','Have a great day planned? Tap it and tell me when it opens.'])assert.ok(!parting(t),t);});
+test('a message for Doug is said back before the goodbye',async()=>{const r=rig(),{s,ws}=await onLine(r);
+ s.say({type:'response.created'});s.say({type:'response.function_call_arguments.done',name:'save_note',call_id:'n1',arguments:'{"note":"x","say_back":"Got it. I will let Doug know."}'});s.say({type:'response.done'});await wait(5);
+ s.say({type:'response.created'});s.say({type:'response.function_call_arguments.done',name:'end_call',call_id:'n2',arguments:'{"outcome":"spoke"}'});s.say({type:'response.done'});await wait(5);
+ assert.match(s.sent.at(-1).response.instructions,/Got it\. I will let Doug know\..*all I needed/);ws.close();await wait(5);});
 test('a spoken goodbye closes the line by itself, once',async()=>{const r=rig(),{s,ws}=await onLine(r);const before=s.sent.length;speak(s,'Perfect. Go at your own pace. Talk soon, Doug!');
  assert.equal(ws.sent.filter(x=>x.event==='mark').length,1);assert.equal(s.sent.length,before);ws.close();await wait(5);});
 test('a goodbye said together with a tool closes after the tool, with no second goodbye',async()=>{const r=rig(),{s,ws}=await onLine(r);const n=()=>s.sent.filter(x=>x.type==='response.create').length,before=n();
