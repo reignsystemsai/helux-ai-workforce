@@ -32,7 +32,10 @@ function nothingToShare(text){
 }
 /** Doug's own errands are personal. Anything about DPA Help Center, PREPHUB or buying a home is business. */
 const BUSINESS=/\b(?:dpa|d p a|prep ?hub|down payment|closing costs?|home ?buy(?:er|ing)s?|first time (?:home ?)?buyers?|mortgage|pre ?approv(?:al|ed)|loan application|readiness|credit (?:plan|repair|report|score)|lead ?leve|business call|pago inicial|hipoteca)\b/;
-const isBusinessCall=(...words)=>BUSINESS.test(plain(words.join(' ')));
+/** Homes side of the business: inspections, home insurance, showings and listing agents for a buyer. Doug's own house stays a personal errand. */
+const HOMES=/\b(?:ft ?home ?buyers?|first time home ?buyers? (?:client|buyer|brokerage|office|realtor|agent)s?|home inspect(?:ion|or)s?|home ?owners? insurance|home insurance|insurance quote for (?:the|a|their|her|his) (?:home|house)|four point|4 point|wind mitigation|listing agent|show(?:ing)? (?:the|a|your|this) (?:home|house|property|listing)|(?:home|house|property) showings?|title company|final walk ?through|inspeccion de (?:la )?casa|seguro de (?:la )?(?:casa|vivienda))\b/,OWN=/\b(?:my|dougs|doug thompsons) (?:own )?(?:home|house|place|property|condo|roof|policy)\b/;
+const isHomesCall=(...words)=>{const t=plain(words.join(' '));return HOMES.test(t)&&!OWN.test(t);};
+const isBusinessCall=(...words)=>isHomesCall(...words)||BUSINESS.test(plain(words.join(' ')));
 /** Drops any introduction already written into the message, so she introduces herself once. */
 const withoutIntro=text=>String(text||'').replace(/(?:^|(?<=[.!?]\s))(?:(?:hi|hello|hey|good (?:morning|afternoon|evening)|hola)[,!. ]+)?(?:this is|i['’]m|it['’]s|my name is|soy|habla) daisy\b[^.!?]*[.!?]\s*/gi,'').trim();
 /** Stages: message (delivered, no reply yet), talking (back and forth), asked (signature question asked, once), listening (they said yes), readback (she repeated it back). */
@@ -58,4 +61,4 @@ const alreadyAsks=text=>(String(text||'').match(/[^.!?]*\?/g)||[]).some(q=>/\b(?
 /** Sounds people make while thinking. */
 const justThinking=text=>/^(?:(?:um+|uh+|hm+|mm+|er+|ah+|eh+|este) ?)+$/.test(plain(text));
 function audioFrames(base64,size=4000){const audio=Buffer.from(base64,'base64'),out=[];for(let i=0;i<audio.length;i+=size)out.push(audio.subarray(i,i+size).toString('base64'));return out;}
-module.exports={isBusinessCall,withoutIntro,createPickupListener,isClosingQuestion,nothingToShare,afterQuiet,quietDelay,onHold,justYes,agrees,justHello,justThinking,asksWhoIsCalling,screenerWaiting,alreadyAsks,audioFrames,loudness};
+module.exports={isBusinessCall,isHomesCall,withoutIntro,createPickupListener,isClosingQuestion,nothingToShare,afterQuiet,quietDelay,onHold,justYes,agrees,justHello,justThinking,asksWhoIsCalling,screenerWaiting,alreadyAsks,audioFrames,loudness};

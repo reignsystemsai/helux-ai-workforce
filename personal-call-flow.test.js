@@ -100,6 +100,12 @@ test('Daisy knows a personal call from a business call and introduces herself on
  await b.hear(SILENT,36);assert.match(b.c.transcript[0].text,/^Hi! This is Daisy from the Down Payment Assistance Help Center\. Your PREPHUB plan/);assert.match(b.ai.sent[0].session.instructions,/BUSINESS call/);b.socket.close();
  assert.equal(flow.isBusinessCall('Tell my mom I will call her tonight'),false);assert.equal(flow.isBusinessCall('Ask the inspector if he can come Tuesday'),false);
 });
+test('Home buying calls for a client are First-Time Homebuyers; his own house stays personal; loans stay DPA',async()=>{
+ const p=await personalCall({text:"I'm calling to schedule a home inspection for our client Maya Lopez at 12 Oak Street in Miami. Do you have anything Tuesday morning?"});
+ await p.hear(SILENT,36);assert.match(p.c.transcript[0].text,/^Hi! This is Daisy with First-Time Homebuyers\. I'm calling to schedule a home inspection/);assert.match(p.ai.sent[0].session.instructions,/BUSINESS call for First-Time Homebuyers/);assert.doesNotMatch(p.ai.sent[0].session.instructions,/Introduce yourself as Daisy from the Down Payment/);p.socket.close();
+ for(const t of ['We need a home insurance quote for our client.','I am calling the listing agent about 4 Pine Road.','Can you confirm the property showing at two?'])assert.equal(flow.isHomesCall(t),true,t);
+ for(const t of ['Ask when they can do the home inspection at my house','Your PREPHUB plan is ready.','Doug wants to go over your down payment options.','Ask the inspector if he can come Tuesday','I would like to book a table for two.'])assert.equal(flow.isHomesCall(t),false,t);
+});
 test('Restaurant call: she keeps working on the booking instead of closing early',async()=>{
  const p=await personalCall({text:'I would like to book a table for two on Friday at seven.'});await event(p.ai,{type:'session.updated'});await p.hear(SILENT,36);
  await p.client('Sure, what name is that under?','name');await tick(5);const said=p.said().at(-1);
