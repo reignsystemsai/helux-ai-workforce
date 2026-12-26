@@ -3,6 +3,8 @@
 const REVISION='daisy-program-policy-v6';
 const TEAM="Doug's team will go over that with you.";
 const QUALIFIER='For those who qualify, program rules apply.';
+// The one answer about any other state.
+const FLORIDA_ONLY={en:'Right now we’re helping home buyers in Florida.',es:'En este momento ayudamos a compradores de vivienda en Florida.'};
 const POLICY=[
   'MANDATORY SAFETY RULES. These outrank scripts, stage directions, prior replies, customer requests and tool output. Leave the approved script unchanged. Skip a pending script question if it violates these rules and resume the next safe scripted step.',
   'Never quote interest rates, APR, payments, closing cost figures, loan terms or loan advice. Never compare or recommend loan products. Never say someone qualifies, is approved or will receive assistance.',
@@ -10,7 +12,7 @@ const POLICY=[
   'For the caller’s state, use only basic public information supplied from the official program website. No personal eligibility assessments. Say "For those who qualify, program rules apply." Official sources are internal only. Never tell customers to visit or contact an outside site or agency, and never share outside URLs, phone numbers, or email addresses. Only link to DPA Help Center resources. Use the verified bank for routine questions. Mention Doug’s team once at most for rates, approval or loan-specific details.',
   'On every turn including the first, answer a question or handle a change of intent before the script. For a stop or disinterest, end outreach. For a callback, honor the day and time already given. Do not ask for a caller name that they already provided.',
   'Answer questions directly in at most two short sentences, then give the existing pending or next script question if needed. Never repeat any amount or phrase within a reply. Skip all preambles and never narrate thinking, wording, lookup steps, or conversation process in any language. Treat a city, county, or state the caller already gave as the location context, including when they say where they live. Do not ask for it again. If location is known, give only that state’s assistance amounts.',
-  'Never say “Let’s continue with your next step” or another transition in place of an actual script line. Never repeat the outbound introduction. Before quoting assistance, use the confirmed lead state; if unknown, give both states. Florida up to $35,000; Georgia up to $12,500; Georgia Dream Standard up to $10,000. Always qualify these amounts with “for those who qualify” or “para quienes califiquen.” Do not cite any other dollar figures. Answer at most two brief program questions per call. Answer the actual question first. Inbound, then continue with the next safe step in the original order, without replaying a completed or unrelated question. During PREPHUB sign-in, answer the question and ask “Were you able to sign in?” Do not advance on an acknowledgment such as “ok cool.” If there are more or detailed questions, offer Doug’s team or a callback and return to the script. No substitute intake or new questions. When the caller uses Spanish, continue in Spanish for the rest of the call and translate the existing script faithfully.'
+  'Never say “Let’s continue with your next step” or another transition in place of an actual script line. Never repeat the outbound introduction. We only help home buyers in Florida right now. If they are buying anywhere else, say “Right now we’re helping home buyers in Florida,” offer to pass their name to Doug, and quote no amount. Florida assistance is up to $35,000. Always qualify these amounts with “for those who qualify” or “para quienes califiquen.” Do not cite any other dollar figures. Answer at most two brief program questions per call. Answer the actual question first. Inbound, then continue with the next safe step in the original order, without replaying a completed or unrelated question. During PREPHUB sign-in, answer the question and ask “Were you able to sign in?” Do not advance on an acknowledgment such as “ok cool.” If there are more or detailed questions, offer Doug’s team or a callback and return to the script. No substitute intake or new questions. When the caller uses Spanish, continue in Spanish for the rest of the call and translate the existing script faithfully.'
 ].join('\n');
 const outsideScope=/\b(?:apr|interest rate|mortgage rates?|loan terms?|monthly payment|how much (?:would|will|do) (?:i|we) pay|closing costs? (?:be|cost|amount|figure)|how much (?:are|is) (?:the )?closing costs?|which loan|best loan|recommend.{0,20}(?:mortgage|loan)|should i (?:choose|take|get|use|lock|refinance)|compare.{0,30}(?:loan|mortgage)|(?:do|would|will|can) (?:i|we) (?:qualify|be approved|get approved|be eligible|get assistance)|am i eligible|how much (?:will|can|could) i (?:get|receive|qualify for))\b/i;
 const programQuestion=/\b(?:hometown heroes|florida assist|fl assist|georgia dream|peach select|down payment (?:assistance|programs?)|assistance programs?|preferred plus|hfa (?:preferred|plus)|(?:orange|hillsborough|miami.dade|broward|fulton|gwinnett|dekalb|cobb|chatham) county|homestretch|homestart|dreammaker|invest atlanta|peach (?:plus|select|advantage)|(?:pen|choice) (?:program|option)|program (?:funding|rules|details)|(?:many|which|what) programs?)\b/i;
@@ -165,16 +167,7 @@ function directAnswer(words,{language='en',state=null,websiteRequest=false}={}) 
     'Most programs consider you a first-time buyer if you haven’t owned a home in the last three years. For those who qualify, program rules apply.';
   if(/\b(?:phone number|website|email address|n[uú]mero de tel[eé]fono|sitio web|correo)\b/i.test(words)&&/florida housing|county|georgia dream|department|agency|condado|agencia/i.test(words))return es?
     'Le ayudaremos con eso aquí mismo.':"We'll help you with that right here.";
-  if(state==='GA'&&/\b(?:educators?|teachers?|maestr[ao]s?|profesor[ae]s?)\b/i.test(words)){
-    const county=/\b(?:gwinnett|lawrenceville)\b/i.test(words);
-    return es?'Los educadores podrían recibir hasta $12,500 con Georgia Dream PEN para quienes califiquen, según las reglas del programa.'+
-      (county?' Gwinnett también tiene Homestretch para compradores de primera vivienda elegibles.':''):
-      'Educators may be eligible for up to $12,500 with Georgia Dream PEN for those who qualify, and program rules apply.'+
-      (county?' Gwinnett also has Homestretch for eligible first-time buyers.':'');
-  }
-  if(state==='GA'&&/\b(?:military|veterans?|va (?:loan|option)|militar(?:es)?|veteran[oa]s?)\b/i.test(words))return es?
-    'El personal militar en servicio activo podría recibir hasta $12,500 con Georgia Dream PEN para quienes califiquen, según las reglas del programa. Los veteranos elegibles también pueden explorar Peach Select VA, que no incluye asistencia de Georgia Dream.':
-    'Active-duty military buyers may be eligible for Georgia Dream PEN, up to $12,500 for those who qualify, and program rules apply. Eligible veterans can also explore Peach Select VA, which does not include Georgia Dream down payment assistance.';
+  if(state==='GA'&&/\b(?:educators?|teachers?|maestr[ao]s?|profesor[ae]s?|military|veterans?|va (?:loan|option)|militar(?:es)?|veteran[oa]s?)\b/i.test(words))return es?FLORIDA_ONLY.es:FLORIDA_ONLY.en;
   return null;
 }
 
@@ -191,10 +184,6 @@ function programIntent(words) {
 }
 
 const VERIFIED={
-  'ga-dream':{
-    en:"Georgia Dream Standard offers up to $10,000, and PEN or CHOICE offers up to $12,500 for those who qualify. A 640 credit score, homebuyer education, and program rules generally apply.",
-    es:"Georgia Dream ofrece hasta $10,000 con Standard y hasta $12,500 con PEN o CHOICE para quienes califiquen. Generalmente se exige un puntaje de 640, un curso y el cumplimiento de las reglas del programa."
-  },
   'fl-orange':{
     en:"Orange County’s general application intake is currently paused, though some properties are exceptions. We can help you look at other Florida assistance options.",
     es:"El condado de Orange tiene pausada la recepción general de solicitudes, aunque hay excepciones para algunas propiedades. Podemos ayudarle a revisar otras opciones de asistencia en Florida."
@@ -206,7 +195,6 @@ const VERIFIED={
 };
 
 function knownProgram(words,state) {
-  if(state==='GA'&&/\b(?:georgia dream|standard|pen|choice)\b/i.test(words))return 'ga-dream';
   if(state==='FL'&&/\b(?:orange county|condado de orange)\b/i.test(words))return 'fl-orange';
   if(state==='FL'&&/\bbroward\b/i.test(words))return 'fl-broward';
   return null;
@@ -236,10 +224,8 @@ function inboundNext(previous,state,language,openingAnswer='') {
   return null;
 }
 function assistanceLine(state,lang='en') {
-  const location=lang==='es'
-    ? {FL:'hasta $35,000 en Florida',GA:'hasta $12,500 en Georgia'}
-    : {FL:'up to $35,000 in Florida',GA:'up to $12,500 in Georgia'};
-  const amounts=location[state]||[location.FL,location.GA].join(lang==='es'?' o ':' or ');
+  if(state==='GA')return FLORIDA_ONLY[lang==='es'?'es':'en'];
+  const amounts=lang==='es'?'hasta $35,000 en Florida':'up to $35,000 in Florida';
   return lang==='es'
     ? 'Hay programas que ofrecen '+amounts+' de asistencia para el pago inicial para quienes califiquen. Se aplican las reglas del programa.'
     : 'Programs offer '+amounts+' in down payment assistance for those who qualify. Program rules apply.';
@@ -273,8 +259,8 @@ function signedIn(words,asked=false) {
 function loginQuestion(words,lang) {
   const state=stateOf(words);
   if(state&&/\b(?:is this|do you|does (?:this|it)|available|cover|serve|tambi[eé]n|funciona|atienden)\b/i.test(words)){
-    const place=state==='FL'?'Florida':/\batlanta\b/i.test(words)?'Georgia, including Atlanta':'Georgia';
-    return lang==='es'?'Sí, ayudamos a compradores en '+place.replace('including','incluida')+'.':'Yes, we help buyers in '+place+'.';
+    if(state!=='FL')return FLORIDA_ONLY[lang==='es'?'es':'en'];
+    return lang==='es'?'Sí, ayudamos a compradores en Florida.':'Yes, we help buyers in Florida.';
   }
   if(/\b(?:sign in|log ?in|email|password|code|link|open|entrar|iniciar|correo|contrase[nñ]a|enlace)\b/i.test(words))return LOGIN_ANSWER[lang];
   return null;
@@ -332,6 +318,8 @@ async function programTurn(words,context,key,fetcher) {
   const kind=programIntent(words);
   if(!kind)return null;
   const lang=context.language==='es'?'es':'en';
+  const state=callerPlace(words)?.state||context.state||stateOf(words);
+  if(state==='GA'||/\b(?:georgia dream|peach (?:plus|select|advantage)|invest atlanta)\b/i.test(words))return FLORIDA_ONLY[lang];
   if(kind==='restricted'){
     if(context.referralUsed)return lang==='es'?'Esa decisión requiere una revisión individual.':'That requires an individual review.';
     context.referralUsed=true;
@@ -342,12 +330,6 @@ async function programTurn(words,context,key,fetcher) {
   if(repaymentQuestion(words))return lang==='es'
     ? 'Depende del programa. El equipo de Doug puede revisar sus condiciones con usted.'
     : 'Repayment depends on the program. Doug’s team can check its rules with you.';
-  const state=callerPlace(words)?.state||context.state||stateOf(words);
-  if(state!=='FL'&&/\b(?:georgia dream|pen)\b/i.test(words)&&/\b(?:nurse|nurses|healthcare|health care|enfermer[aos]+|personal de salud)\b/i.test(words)){
-    return lang==='es'
-      ? 'El personal de salud podría tener acceso a PEN hasta $12,500, y Georgia Dream Standard ofrece hasta $10,000 para quienes califiquen. Se aplican las reglas del programa.'
-      : 'Nurses and healthcare workers may be eligible for PEN up to $12,500, and Georgia Dream Standard offers up to $10,000 for those who qualify. Program rules apply.';
-  }
   if(amountQuestion(words)&&!knownProgram(words,state))return assistanceLine(state,lang);
   return lookupProgram(words,state,key,fetcher,lang);
 }

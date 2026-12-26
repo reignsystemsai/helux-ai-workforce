@@ -98,7 +98,7 @@ test('Spanish caller gets a direct answer in Spanish',async()=>{
 });
 test('moved to Texas gets a location response without a decline or a 100% pitch',async()=>{
   const result=await practice()('I moved to Texas.');
-  assert.match(result.text,/Florida and Georgia/i);
+  assert.match(result.text,/home buyers in Florida/i);
   assert.deepEqual(result.actions,['would note the caller’s update']);
   assert.doesNotMatch(result.text,/application|not interested/i);
 });
