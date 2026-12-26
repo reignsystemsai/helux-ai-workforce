@@ -28,7 +28,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
    bye('Say only: "I\'ll let you go for now. Talk soon!"');}
   // Sometimes she reaches for the phone before her closing words. Then the closing words are given to her.
   function closing(outcome){if(ctx.closings){ // the script brings its own last words; the news is always said before a goodbye
-    const c=ctx.closings,told=said.some(x=>x.role==='daisy'&&ctx.news&&new RegExp(ctx.news,'i').test(x.text));return outcome==='told'&&!told&&c.untold||c[outcome]||'';}
+    const c=ctx.closings,told=said.some(x=>x.role==='daisy'&&ctx.news&&new RegExp(ctx.news,'i').test(x.text));const es=/[¿¡ñáéíóú]/i.test([...said].reverse().find(x=>x.role==='daisy')?.text||'');return outcome==='told'&&!told&&c.untold||es&&c[outcome+'_es']||c[outcome]||'';}
    const before=[...said].reverse().find(x=>x.role==='daisy')?.text||'',end=' Talk soon, '+call.name+'!';
    if(outcome==='booked')return !call.booked||before.includes(call.booked)?'':"Perfect, I see you're "+(call.kind==='handoff'?"booked for "+call.booked+". Thank you for your time today. You're one step closer to becoming a homeowner. Have a great day, "+call.name+'!':'set for '+call.booked+'.'+end);
    if(/own pace|left off|call you|works best for you|all I needed|whenever you're ready|confirmation text|\ball set\b|a tu ritmo|te llamo/i.test(before))return '';
