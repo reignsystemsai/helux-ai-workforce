@@ -47,9 +47,11 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   async function tool(e){if(seen.has(e.call_id))return;seen.add(e.call_id);let args={},out;try{args=JSON.parse(e.arguments||'{}');}catch{}
    if(e.name==='end_call'){if(ending)return;api('tool',{call_id:call.id,name:e.name,args}).catch(()=>{});said.push({role:'system',text:'end_call '+(args.outcome||''),at:now()});
     if(args.outcome==='stopped'&&!ctx.closings&&!/off (?:our|the) list|lista/i.test(lastWords))return bye('Say exactly this, kindly, in the language you have been speaking: "I understand. I\'ll take you off our list. Have a great day, '+call.name+'."');
-    if(!parted&&!parting(lastWords)){const w=closing(args.outcome);if(w)return bye('Say exactly this, warmly, in the language you have been speaking: "'+w+'"');}
+    if(!parted&&!parting(lastWords)){const w=[call.back,closing(args.outcome)].filter(Boolean).join(' ');if(w)return bye('Say exactly this, warmly, in the language you have been speaking: "'+w+'"');}
     if(!parted&&!parting(lastWords))return bye('Say one short, warm goodbye to '+call.name+' in the language you have been speaking, like "Talk soon, '+call.name+'!" Nothing else.');
     return close(true);}
+   // What they asked her to pass along is said back before the goodbye, even if she reaches for the phone first.
+   if(e.name==='save_note'&&args.say_back&&!lastWords.trim())call.back=String(args.say_back).slice(0,240);
    working++;
    try{const job=api('tool',{call_id:call.id,name:e.name,args});
     // A text takes a few seconds to go out. She talks while it sends, and hears about it only if it fails.
@@ -76,7 +78,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
    if(m.type==='input_audio_buffer.speech_stopped'){turns++;if(live)stoppedAt=Date.now();else greet();}
    if(m.type==='conversation.item.input_audio_transcription.completed'&&m.transcript?.trim())said.push({role:'buyer',text:m.transcript.trim(),at:now()});
    if(m.type==='response.output_audio_transcript.done')lastWords+=' '+(m.transcript||'');
-   if(m.type==='response.output_audio_transcript.done'&&m.transcript?.trim())said.push({role:'daisy',text:m.transcript.trim(),at:now()});
+   if(m.type==='response.output_audio_transcript.done'&&m.transcript?.trim()){said.push({role:'daisy',text:m.transcript.trim(),at:now()});call.back='';}
    if(m.type==='response.function_call_arguments.done')void tool(m);
    if(m.type==='response.done'){active=false;if(!ending&&open&&m.response?.status!=='cancelled'&&parting(lastWords)){parted=true;if(!working)return close();return;}if(next){const w=next;next=null;bye(w);}else if(last)line?.mark('bye');else if(ending)return;else if(call.owe){call.owe=false;send({type:'response.create'});}else hush(Math.max(0,startedAt?startedAt+sentMs-Date.now():0)+(call.waiting?25000:busyWithPhone()?20000:8000));}
    if(m.type==='error')console.error('DPA ready voice:',m.error?.code||m.error?.message||'unknown');});
