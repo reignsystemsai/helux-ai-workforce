@@ -13,7 +13,7 @@ test('the selected re-engagement opener wins over the orientation',()=>{
 });
 test('state correction asks once, follows the corrected state, and handles Texas without a decline',()=>{
  assert.match(turn("I don't live in Florida").line,/Which state are you looking to buy in/);
- assert.match(turn('Georgia',{stage:'purchase_state'}).line,/\$12,500 in Georgia/);
+ assert.match(turn('Georgia',{stage:'purchase_state'}).line,/helping home buyers in Florida/);
  const texas=turn('Texas',{stage:'purchase_state'});
  assert.match(texas.line,/PREPHUB can still help you get ready anywhere/);
  assert.equal(texas.close,undefined);

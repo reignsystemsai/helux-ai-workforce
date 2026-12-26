@@ -513,7 +513,7 @@ test('provider refuses to dial when the centralized guard denies the call',async
  assert.equal(f.records.get(f.payload.action_id).status,'canceled');
 });
 
-test('a Florida correction asks for the purchase state and then uses Georgia',async()=>{
+test('a Florida correction asks for the purchase state, and Georgia hears that we help in Florida',async()=>{
  const f=fixture();f.payload.state='FL';f.payload.caller_settings={version:11,settings:{script_delivery:'verbatim',recording_mode:'off'}};
  const {ai,socket,c}=await liveSession(f);
  try{
@@ -522,6 +522,6 @@ test('a Florida correction asks for the purchase state and then uses Georgia',as
   assert.equal(c.result.outcome,undefined);
   await event(ai,{type:'response.done'});
   await event(ai,{type:'conversation.item.input_audio_transcription.completed',item_id:'new-state',transcript:'Georgia'});
-  assert.match(ai.sent.filter(e=>e.type==='response.create').at(-1).response.instructions,/\$12,500 in Georgia/);
+  assert.match(ai.sent.filter(e=>e.type==='response.create').at(-1).response.instructions,/helping home buyers in Florida/);
  }finally{socket.close();}
 });

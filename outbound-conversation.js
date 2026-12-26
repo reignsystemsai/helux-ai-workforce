@@ -24,7 +24,7 @@ function confirmedIdentity(history,words,name){
 }
 const said=(history,regex)=>history.some(t=>['daisy','assistant'].includes(t.role)&&regex.test(t.text));
 const statePrompt=/which state are you (?:looking|planning) to buy in/i;
-const supportedPrompt=/would florida or georgia still be possible/i;
+const supportedPrompt=/would florida still be possible/i;
 const sectionNames={credit:'Credit Preparation',dti:'Income and DTI',job:'Employment History',taxes:'Taxes',documents:'My Documents',savings:'Savings and Fees'};
 const unsupported=/\b(?:texas|alabama|tennessee|carolina|california|new york|virginia|kentucky|mississippi|louisiana|ohio|indiana|michigan|nevada|arizona|pennsylvania|illinois|new jersey|maryland|colorado|washington|oregon|arkansas|wisconsin|missouri|oklahoma|iowa|kansas|utah|idaho|montana|wyoming|north dakota|south dakota|minnesota|nebraska|new mexico|rhode island|massachusetts|connecticut|vermont|maine|new hampshire|alaska|hawaii|delaware|west virginia|another state|different state)\b/i;
 
@@ -107,11 +107,11 @@ function outboundTurn({words,history,payload,stage,identified,language='en',now}
   if((afterStateQuestion||correction||minimalPlace||/\b(?:i live|i moved|i am|i'm|i want to buy|buying|looking in)\b/i.test(text))&&named&&!place){
     if(named&&!/another|different/i.test(named))return {stage:'outside_service_area',state:null,
       line:said(history,supportedPrompt)?'PREPHUB can still help you get organized for your purchase.':
-        'Our assistance programs focus on Florida and Georgia, but PREPHUB can still help you get ready anywhere. Would Florida or Georgia still be possible?',
-      note:'Caller reported a purchase location outside Florida and Georgia'};
+        'Right now we’re helping home buyers in Florida, but PREPHUB can still help you get ready anywhere. Would Florida still be possible?',
+      note:'Caller reported a purchase location outside Florida'};
   }
   if(correction)return {stage:'purchase_state',state:null,line:said(history,statePrompt)?
-    'We serve Florida and Georgia. You can still use PREPHUB to work through your checklist.':
+    'Right now we’re helping home buyers in Florida. You can still use PREPHUB to work through your checklist.':
     'Thanks for clarifying. Which state are you looking to buy in?'};
 
   const wrongPerson=/\b(?:wrong (?:number|person)|you have the wrong|(?:i'm|i am) (?:his|her|their) (?:spouse|wife|husband|sister|brother)|soy (?:su|la|el) (?:esposa|esposo|hermana|hermano))\b/i;

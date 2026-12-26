@@ -835,8 +835,7 @@ function registerManagerCalls({app,pool,authenticateHelux,twilioClient,publicBas
   }
   guidedStage='email_sending';guidedScriptLine=null;
   const state=programPolicy.callerPlace(e.transcript)?.state||leadState(c.payload);
-  const amount=state==='FL'?'up to $35,000 in Florida':state==='GA'?'up to $12,500 in Georgia':'up to $35,000 in Florida or up to $12,500 in Georgia';
-  requestResponse({scriptLine:'For those who qualify, programs can help with '+amount+' toward your down payment slash closing costs. '+(step?.line||'Doug set you up with PREPHUB, which shows you what to work on step by step.')});
+  requestResponse({scriptLine:(state==='GA'?programPolicy.assistanceLine(state)+' ':'For those who qualify, programs can help with up to $35,000 in Florida toward your down payment slash closing costs. ')+(step?.line||'Doug set you up with PREPHUB, which shows you what to work on step by step.')});
   void handleTool({name:'send_prephub_login',call_id:'reengagement-login-'+clientTurn,
     arguments:JSON.stringify({caller_quote:e.transcript}),server_initiated:true});
   return;

@@ -58,7 +58,7 @@ Use ask_owner for information you cannot obtain from the owner task, prior owner
 or the page. Group known missing required fields in one concise English text. Never invent
 application answers or ask for a password, one-time code, or payment card over SMS.
 For the DPA Help Center eligibility wizard, known required fields across steps are
-Florida or Georgia, first-time buyer status, city and ZIP, first and last name,
+Florida, first-time buyer status, city and ZIP, first and last name,
 email and phone. The full eligibility path also has estimated credit score, estimated
 annual household income, two-year employment history and tax-filing history. If those
 questions may apply, ask for the missing values together before starting form entry.
