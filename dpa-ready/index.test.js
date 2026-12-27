@@ -8,6 +8,7 @@ function rig(slow){const routes={},api=[],sockets=[];class S extends EventEmitte
  return {routes,api,sockets,hung,v};}
 async function dial(r){let out;await r.routes['/api/v1/dpa-ready/calls']({body:{call_id:'11111111-1111-1111-1111-111111111111'}},{status(){return this;},json(x){out=x;}});await wait(5);r.sockets[0].say({type:'session.updated'});return out;}
 test('her first words are made while the phone is still ringing',async()=>{const r=rig();const o=await dial(r);assert.equal(o.ok,true);const c=r.sockets[0].sent.find(x=>x.type==='response.create');assert.match(c.response.instructions,/Hi, is this Doug\?/);r.sockets[0].close();});
+test('a script can bring its own first line',async()=>{rig.extra={opening:"Hey Doug, it's Daisy. How's your day going?"};const r=rig();await dial(r);rig.extra=null;const c=r.sockets[0].sent.find(x=>x.type==='response.create');assert.match(c.response.instructions,/Hey Doug, it's Daisy/);assert.doesNotMatch(c.response.instructions,/is this Doug/);r.sockets[0].close();});
 async function live(r){ // opener generated, phone answered over the socket
  const s=r.sockets[0];s.say({type:'response.created'});s.say({type:'response.output_audio.delta',delta:Buffer.alloc(80).toString('base64'),item_id:'a'});s.say({type:'response.done'});return s;}
 test('a hello during her first words does not restart her, and she hangs up after a spoken goodbye',async()=>{

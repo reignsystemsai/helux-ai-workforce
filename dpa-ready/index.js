@@ -68,7 +68,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   function watch(){clearInterval(poll);let busy=false;poll=setInterval(async()=>{if(busy||closed||ending)return;busy=true;try{const b=await api('tool',{call_id:call.id,name:'check_booking',args:{}});if(b.booked){clearInterval(poll);call.waiting=false;said.push({role:'system',text:'They booked '+b.when,at:now()});api('tool',{call_id:call.id,name:'end_call',args:{outcome:'booked'}}).catch(()=>{});bye('Say exactly this, warmly, in the language you have been speaking: "Perfect, I see you\'re booked for '+b.when+'. Thank you for your time today. You\'re one step closer to becoming a homeowner. Have a great day, '+call.name+'!"');}}catch{}busy=false;},2000);}
   ai.on('open',()=>send({type:'session.update',session:{type:'realtime',model,output_modalities:['audio'],reasoning:{effort:'minimal'},instructions:ctx.instructions,tools:ctx.tools,tool_choice:'auto',audio:audio(550,.6,false,hears)}}));
   ai.on('message',raw=>{let m;try{m=JSON.parse(raw);}catch{return;}
-   if(m.type==='session.updated'&&!ready){ready=true;say('Say exactly this and nothing else: "Hi, is this '+call.name+'?"');}
+   if(m.type==='session.updated'&&!ready){ready=true;say('Say exactly this and nothing else: "'+(ctx.opening||'Hi, is this '+call.name+'?')+'"');}
    if(m.type==='response.created'){active=true;lastWords='';parted=false;sentMs=0;startedAt=0;}
    // This model likes to speak its thinking first ("commentary"). Buyers never hear that part.
    if(m.type==='response.output_item.added'&&m.item?.phase==='commentary')muted.add(m.item.id);
