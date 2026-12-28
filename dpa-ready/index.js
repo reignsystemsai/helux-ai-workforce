@@ -16,8 +16,8 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
 
  // One Daisy. "line" is the phone (or the practice line): play(base64), clear(), mark(name), hangup().
  function daisy(call,ctx){
-  const hears='A phone call with '+call.name+(call.kind==='realtor'?', a real estate agent':', a home buyer')+', in English or sometimes Spanish. They may say: Hello? Yes, this is '+call.name+'. Speaking. Who is this?';
-  const ai=realtime(),said=[],early=[],seen=new Set(),muted=new Set();let line=null,ready=false,open=false,active=false,ending=false,closed=false,turns=0,asked=0,stoppedAt=0,live=false,opener,lastWords='',last=false,next=null,quiet,cap,poll,finish,itemId=null,sentMs=0,startedAt=0,working=0,parted=false,nudges=0;
+  const hears='A phone call with '+call.name+(call.kind==='realtor'?', a real estate agent':call.kind==='company'?', a business':', a home buyer')+', in English or sometimes Spanish. They may say: Hello? Yes, this is '+call.name+'. Speaking. Who is this?';
+  const ai=realtime(),said=[],early=[],seen=new Set(),muted=new Set();let patience=0,line=null,ready=false,open=false,active=false,ending=false,closed=false,turns=0,asked=0,stoppedAt=0,live=false,opener,lastWords='',last=false,next=null,quiet,cap,poll,finish,itemId=null,sentMs=0,startedAt=0,working=0,parted=false,nudges=0;
   const lags=[],now=()=>new Date().toISOString(),send=e=>{if(ai.readyState===1)ai.send(JSON.stringify(e));};
   const say=words=>send({type:'response.create',response:{instructions:words}});
   const hush=ms=>{clearTimeout(quiet);if(open&&!closed&&!ending)quiet=setTimeout(nobody,ms);};
@@ -25,6 +25,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   const busyWithPhone=()=>call.waiting||call.texted||(call.kind==='newtime'&&turns>2);
   function nobody(){if(closed||ending||active)return hush(4000);if(busyWithPhone()&&asked===0){asked++;const first=!nudges++&&call.texted;say(first?'Say only: "Take your time. Texts can be slow." Then wait.':'Say only: "Take your time. I\'m right here." Then wait.');return hush(call.waiting?35000:25000);}
    if(asked++<(busyWithPhone()?2:1)){say('Say only: "Are you still there?" Then wait.');return hush(9000);}
+   if(patience++<(ctx.patient||0))return hush(20000); // a business may put her on hold
    bye('Say only: "I\'ll let you go for now. Talk soon!"');}
   // Sometimes she reaches for the phone before her closing words. Then the closing words are given to her.
   function closing(outcome){if(ctx.closings){ // the script brings its own last words; the news is always said before a goodbye
@@ -74,7 +75,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
    if(m.type==='response.output_item.added'&&m.item?.phase==='commentary')muted.add(m.item.id);
    if(m.item_id&&muted.has(m.item_id)&&/^response\.output_audio/.test(m.type)){if(m.type==='response.output_audio_transcript.done')said.push({role:'system',text:'(muted) '+m.transcript,at:now()});return;}
    if(m.type==='response.output_audio.delta'){itemId=m.item_id;sentMs+=Buffer.byteLength(m.delta,'base64')/8;if(open){if(!startedAt){startedAt=Date.now();if(stoppedAt){lags.push(Date.now()-stoppedAt);stoppedAt=0;}}line.play(m.delta);}else early.push(m.delta);}
-   if(m.type==='input_audio_buffer.speech_started'){clearTimeout(quiet);asked=0;parted=false;if(!ending&&live){line?.clear();if(active&&itemId&&startedAt)send({type:'conversation.item.truncate',item_id:itemId,content_index:0,audio_end_ms:Math.max(0,Math.min(sentMs,Date.now()-startedAt))|0});}}
+   if(m.type==='input_audio_buffer.speech_started'){clearTimeout(quiet);asked=patience=0;parted=false;if(!ending&&live){line?.clear();if(active&&itemId&&startedAt)send({type:'conversation.item.truncate',item_id:itemId,content_index:0,audio_end_ms:Math.max(0,Math.min(sentMs,Date.now()-startedAt))|0});}}
    if(m.type==='input_audio_buffer.speech_stopped'){turns++;if(live)stoppedAt=Date.now();else greet();}
    if(m.type==='conversation.item.input_audio_transcription.completed'&&m.transcript?.trim())said.push({role:'buyer',text:m.transcript.trim(),at:now()});
    if(m.type==='response.output_audio_transcript.done')lastWords+=' '+(m.transcript||'');
@@ -90,7 +91,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
    answer(l){line=l;
     // The first words were made while the phone was ringing. They play the moment the person finishes
     // "hello", or after a beat of silence. Until they have played, a "hello" on top of them is not an answer.
-    opener=setTimeout(greet,1100);cap=setTimeout(()=>bye('Say only: "I have to let you go now. We\'ll follow up by text. Talk soon!"'),6*60000);},
+    opener=setTimeout(greet,1100);cap=setTimeout(()=>bye('Say only: "I have to let you go now. We\'ll follow up '+(call.kind==='company'?'with you':'by text')+'. Talk soon!"'),6*60000);},
    hear(b64){if(ready)send({type:'input_audio_buffer.append',audio:b64});},
    marked(n){if(n==='bye'&&ending)setTimeout(hang,350);},
    async end(extra={}){if(closed)return;closed=true;[quiet,cap,finish,opener].forEach(clearTimeout);clearInterval(poll);try{ai.close();}catch{}calls.delete(call.id);
