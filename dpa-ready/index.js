@@ -6,10 +6,17 @@ const {randomUUID,timingSafeEqual}=require('crypto'),{EventEmitter}=require('eve
 const DEFAULT_API='https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/dpa-ready',DEFAULT_BASE='/api/v1/dpa-ready',FRAME=160;
 // A goodbye is the last sentence she says, never a question ("I can take care of this. What do you need?").
 const parting=t=>/\b(?:good ?bye|bye|talk soon|take care(?! of)|(?:great|good|wonderful) (?:day|night|evening|one)|adi[oó]s|hasta (?:luego|pronto|ma[nñ]ana)|que tengas? (?:un )?(?:buen|excelente|lindo)[^.!?]*)(?![\wáéíóú])[^.!?]*[.!]*\s*$/i.test(String(t||'').trim());
+// "Agent", "operator", "can I speak to a human": they want a person, now. Not "are you a human?" and not "my real estate agent".
+const WHO='(?:agents?|operator|human(?: being)?|representative|rep|person|specialist|manager|supervisor|someone|somebody|doug(?:las)?|agente|operador|operadora|persona|humano|representante|alguien)';
+const FILL='(?:(?:please|uh|um|hey|hi|hello|yes|yeah|no|okay|ok|daisy|just|a|an|the|real|live|actual|por favor|un|una|otra|with|to) )*';
+const wantsPerson=t=>{const all=String(t||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f’']/g,'');
+ return all.split(/[.!?;,¿¡]+/).some(part=>{const w=part.replace(/[^a-z ]/g,' ').replace(/\s+/g,' ').trim();if(!w||/\b(?:dont|do not|not|no quiero|are you|is this|eres|my|mi)\b/.test(w))return false;
+  return new RegExp('^'+FILL+WHO+'(?: (?:please|now|right now|por favor|ahora))*$').test(w)&&!/^(?:no |yes |hi |hello )*(?:someone|somebody|person|alguien)$/.test(w)
+   ||new RegExp('\\b(?:speak|talk|connect|transfer|forward|get|put|give|need|want|hablar|hable|comunicar|comuniqueme|comunicame|pasar|paseme|pasame|transferir|transfierame|quiero|necesito)\\b(?: (?:me|to|with|through|on|over|a|an|the|real|live|actual|speak|talk|con|una|un|hablar|phone|line|actually|directly))* '+WHO+'\\b').test(w)&&!/\b(?:need|want|quiero|necesito|get|give)(?: me)? (?:someone|somebody|alguien)\b/.test(w);});};
 const same=(a,b)=>{const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||''));return x.length===y.length&&timingSafeEqual(x,y);};
 
 function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBaseUrl,fromNumber,heluxKey,openaiKey,voice='marin',model='gpt-realtime-2.1',fetcher=fetch,Socket=WebSocket,API=DEFAULT_API,BASE=DEFAULT_BASE}){
- const calls=new Map(),media=new WebSocket.WebSocketServer({noServer:true}),base=String(publicBaseUrl).replace(/\/$/,'');
+ const calls=new Map(),handoffs=new Map(),media=new WebSocket.WebSocketServer({noServer:true}),base=String(publicBaseUrl).replace(/\/$/,'');
  async function api(action,body){const r=await fetcher(API,{method:'POST',headers:{'Content-Type':'application/json','x-helux-key':heluxKey},body:JSON.stringify({action:'voice_'+action,...body}),signal:AbortSignal.timeout(12000)});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'Function answered '+r.status);return j;}
  const realtime=()=>new Socket('wss://api.openai.com/v1/realtime?model='+encodeURIComponent(model),{headers:{Authorization:'Bearer '+openaiKey}});
  const audio=(silence,threshold,reply=true,heard='A phone call with a home buyer, in English or sometimes Spanish.')=>({input:{format:{type:'audio/pcmu'},noise_reduction:{type:'near_field'},transcription:{model:'gpt-4o-transcribe',prompt:heard},turn_detection:{type:'server_vad',threshold,prefix_padding_ms:300,silence_duration_ms:silence,create_response:reply,interrupt_response:reply}},output:{format:{type:'audio/pcmu'},voice}});
@@ -44,8 +51,11 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   function close(told){if(!told)api('tool',{call_id:call.id,name:'end_call',args:{outcome:call.texted||call.waiting?'link_sent':'said_goodbye'}}).catch(()=>{});ending=last=true;clearTimeout(quiet);clearInterval(poll);clearTimeout(finish);finish=setTimeout(hang,15000);if(!active)line?.mark('bye');}
   // The last thing she says is spoken by itself, with no tools, and the line closes when it has played.
   function bye(words){ending=true;clearTimeout(quiet);clearInterval(poll);clearTimeout(finish);finish=setTimeout(hang,20000);if(active){next=words;return;}last=true;send({type:'response.create',response:{instructions:words,tool_choice:'none'}});}
-  function hang(){if(closed)return;clearTimeout(finish);line?.hangup();}
-  async function tool(e){if(seen.has(e.call_id))return;seen.add(e.call_id);let args={},out;try{args=JSON.parse(e.arguments||'{}');}catch{}
+  function hang(){if(closed)return;clearTimeout(finish);if(call.handTo&&line?.transfer){const to=call.handTo;call.handTo=null;return line.transfer(to);}line?.hangup();}
+  // They asked for a person. She says one line, then their call rings the team's phone. Only for scripts that bring a number.
+  function handOff(){const to=ctx.transfer?.to;if(!to||call.handed||ending||closed)return;call.handed=true;call.handTo=to;said.push({role:'system',text:'transfer to a person',at:now()});api('tool',{call_id:call.id,name:'end_call',args:{outcome:'transferred'}}).catch(()=>{});
+   const es=/[¿¡ñáéíóú]/i.test([...said].reverse().find(x=>x.role==='daisy')?.text||'');if(active)send({type:'response.cancel'});line?.clear();active=false;bye('Say exactly this and nothing else: "'+(es?ctx.transfer.line_es:ctx.transfer.line)+'"');}
+  async function tool(e){if(seen.has(e.call_id))return;seen.add(e.call_id);if(e.name==='transfer_to_person'&&ctx.transfer?.to)return handOff();if(call.handed)return;let args={},out;try{args=JSON.parse(e.arguments||'{}');}catch{}
    if(e.name==='end_call'){if(ending)return;api('tool',{call_id:call.id,name:e.name,args}).catch(()=>{});said.push({role:'system',text:'end_call '+(args.outcome||''),at:now()});
     if(args.outcome==='stopped'&&!ctx.closings&&!/off (?:our|the) list|lista/i.test(lastWords))return bye('Say exactly this, kindly, in the language you have been speaking: "I understand. I\'ll take you off our list. Have a great day, '+call.name+'."');
     if(!parted&&!parting(lastWords)){const w=[call.back,closing(args.outcome)].filter(Boolean).join(' ');if(w)return bye('Say exactly this, warmly, in the language you have been speaking: "'+w+'"');}
@@ -61,6 +71,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
       if(out.sending)checked.then(x=>{said.push({role:'system',text:'link '+JSON.stringify(x),at:now()});if(x.sent||closed||ending)return;call.texted=call.waiting=false;clearInterval(poll);
        send({type:'conversation.item.create',item:{type:'message',role:'system',content:[{type:'input_text',text:"The text did not go through, but the link is in their email. Tell them that in one short sentence."}]}});if(active)call.owe=true;else send({type:'response.create'});});}}
     else out=await job;}catch(err){out={error:'That did not go through.'};console.error('DPA ready tool:',e.name,err.message);}
+   if(out.wait===true)call.waiting=call.held=true; // they are opening something: give them quiet time until they speak
    working--;if(e.name==='check_booking'&&out.booked)call.booked=out.when;
    said.push({role:'system',text:e.name+' '+JSON.stringify(args)+' → '+JSON.stringify(out),at:now()});
    if(e.name==='send_link'&&(out.sent||out.sending)){if(call.kind==='handoff'){call.waiting=true;watch();}else call.texted=true;}
@@ -75,9 +86,9 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
    if(m.type==='response.output_item.added'&&m.item?.phase==='commentary')muted.add(m.item.id);
    if(m.item_id&&muted.has(m.item_id)&&/^response\.output_audio/.test(m.type)){if(m.type==='response.output_audio_transcript.done')said.push({role:'system',text:'(muted) '+m.transcript,at:now()});return;}
    if(m.type==='response.output_audio.delta'){itemId=m.item_id;sentMs+=Buffer.byteLength(m.delta,'base64')/8;if(open){if(!startedAt){startedAt=Date.now();if(stoppedAt){lags.push(Date.now()-stoppedAt);stoppedAt=0;}}line.play(m.delta);}else early.push(m.delta);}
-   if(m.type==='input_audio_buffer.speech_started'){clearTimeout(quiet);asked=patience=0;parted=false;if(!ending&&live){line?.clear();if(active&&itemId&&startedAt)send({type:'conversation.item.truncate',item_id:itemId,content_index:0,audio_end_ms:Math.max(0,Math.min(sentMs,Date.now()-startedAt))|0});}}
+   if(m.type==='input_audio_buffer.speech_started'){clearTimeout(quiet);if(call.held)call.waiting=call.held=false;asked=patience=0;parted=false;if(!ending&&live){line?.clear();if(active&&itemId&&startedAt)send({type:'conversation.item.truncate',item_id:itemId,content_index:0,audio_end_ms:Math.max(0,Math.min(sentMs,Date.now()-startedAt))|0});}}
    if(m.type==='input_audio_buffer.speech_stopped'){turns++;if(live)stoppedAt=Date.now();else greet();}
-   if(m.type==='conversation.item.input_audio_transcription.completed'&&m.transcript?.trim())said.push({role:'buyer',text:m.transcript.trim(),at:now()});
+   if(m.type==='conversation.item.input_audio_transcription.completed'&&m.transcript?.trim()){said.push({role:'buyer',text:m.transcript.trim(),at:now()});if(live&&ctx.transfer?.to&&wantsPerson(m.transcript))handOff();}
    if(m.type==='response.output_audio_transcript.done')lastWords+=' '+(m.transcript||'');
    if(m.type==='response.output_audio_transcript.done'&&m.transcript?.trim()){said.push({role:'daisy',text:m.transcript.trim(),at:now()});call.back='';}
    if(m.type==='response.function_call_arguments.done')void tool(m);
@@ -115,7 +126,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
 
  app.post(BASE+'/calls',authenticateHelux,async(req,res)=>{try{
   const id=String(req.body?.call_id||'');if(!/^[0-9a-f-]{36}$/.test(id)||calls.has(id))return res.status(422).json({error:'A new call ID is required'});
-  const ctx=await api('context',{call_id:id}),call={id,token:randomUUID(),name:ctx.name,kind:ctx.kind};calls.set(id,call);call.daisy=daisy(call,ctx);
+  const ctx=await api('context',{call_id:id}),call={id,token:randomUUID(),name:ctx.name,kind:ctx.kind};call.missed=ctx.transfer?.missed||'';calls.set(id,call);call.daisy=daisy(call,ctx);
   if(ctx.mode==='loop'){practice(call,ctx,call.daisy);return res.json({ok:true,practice:true});}
   const q='?id='+id+'&t='+call.token;
   try{const c=await twilioClient.calls.create({to:ctx.phone,from:fromNumber,url:base+BASE+'/voice'+q,method:'POST',statusCallback:base+BASE+'/status'+q,statusCallbackMethod:'POST',statusCallbackEvent:['completed'],timeout:28,timeLimit:420});call.sid=c.sid;res.json({ok:true,sid:c.sid});}
@@ -123,13 +134,19 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
  }catch(e){console.error('DPA ready call:',e.message);res.status(e.message==='locked'?403:500).json({error:e.message});}});
  const known=req=>{const c=calls.get(String(req.query.id||''));return c&&same(req.query.t,c.token)&&twilio.validateRequest(authToken,req.headers['x-twilio-signature']||'',base+req.originalUrl,req.body||{})?c:null;};
  app.post(BASE+'/voice',(req,res)=>{const c=known(req);if(!c)return res.sendStatus(403);const x=new twilio.twiml.VoiceResponse(),s=x.connect().stream({url:base.replace(/^http/,'ws')+BASE+'/media'});s.parameter({name:'id',value:c.id});s.parameter({name:'t',value:c.token});res.type('text/xml').send(x.toString());});
+ // Nobody picked up the transfer: say so kindly and tell the team.
+ app.post(BASE+'/after',(req,res)=>{const h=handoffs.get(String(req.query.k||''));if(!h||!twilio.validateRequest(authToken,req.headers['x-twilio-signature']||'',base+req.originalUrl,req.body||{}))return res.sendStatus(403);handoffs.delete(String(req.query.k));
+  const x=new twilio.twiml.VoiceResponse(),ok=req.body.DialCallStatus==='completed';if(!ok&&h.line)x.say({voice:'Polly.Joanna-Neural'},h.line);x.hangup();res.type('text/xml').send(x.toString());
+  api('tool',{call_id:h.id,name:'transfer_result',args:{answered:ok,status:String(req.body.DialCallStatus||'')}}).catch(err=>console.error('DPA ready transfer result:',err.message));});
  app.post(BASE+'/status',(req,res)=>{const c=known(req);res.sendStatus(204);if(c)void c.daisy.end(['no-answer','busy','failed','canceled'].includes(req.body.CallStatus)?{status:req.body.CallStatus,no_answer:true}:{});});
  media.on('connection',ws=>{let call,stream;const out=e=>{if(ws.readyState===1)ws.send(JSON.stringify({streamSid:stream,...e}));};
   ws.on('message',raw=>{let e;try{e=JSON.parse(raw);}catch{return;}
    if(e.event==='start'){const p=e.start?.customParameters||{},c=calls.get(p.id);if(!c||!same(p.t,c.token))return ws.close(1008);call=c;stream=e.start.streamSid;
-    c.daisy.answer({play:b=>out({event:'media',media:{payload:b}}),clear:()=>out({event:'clear'}),mark:n=>out({event:'mark',mark:{name:n}}),hangup:()=>{twilioClient.calls(e.start.callSid).update({status:'completed'}).catch(()=>{});setTimeout(()=>ws.close(),500);}});}
+    c.daisy.answer({play:b=>out({event:'media',media:{payload:b}}),clear:()=>out({event:'clear'}),mark:n=>out({event:'mark',mark:{name:n}}),hangup:()=>{twilioClient.calls(e.start.callSid).update({status:'completed'}).catch(()=>{});setTimeout(()=>ws.close(),500);},
+     transfer:to=>{const key=randomUUID(),x=new twilio.twiml.VoiceResponse();handoffs.set(key,{id:c.id,line:c.missed});setTimeout(()=>handoffs.delete(key),3600000).unref?.();x.dial({callerId:fromNumber,answerOnBridge:true,timeout:25,action:base+BASE+'/after?k='+key,method:'POST'}).number(to);
+      twilioClient.calls(e.start.callSid).update({twiml:x.toString()}).catch(err=>{console.error('DPA ready transfer:',err.message);twilioClient.calls(e.start.callSid).update({status:'completed'}).catch(()=>{});});}});}
    else if(e.event==='media')call?.daisy.hear(e.media.payload);else if(e.event==='mark')call?.daisy.marked(e.mark?.name);});
   ws.on('close',()=>void call?.daisy.end());});
  return {attach:ws=>media.emit('connection',ws),peek:id=>({id,t:calls.get(id)?.token}),handleUpgrade(req,socket,head){if(new URL(req.url,'http://x').pathname!==BASE+'/media')return false;media.handleUpgrade(req,socket,head,ws=>media.emit('connection',ws,req));return true;}};
 }
-module.exports={registerDpaReady,parting};
+module.exports={registerDpaReady,parting,wantsPerson};

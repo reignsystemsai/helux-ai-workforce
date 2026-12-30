@@ -7642,6 +7642,9 @@ const formFinishVoice = require('./dpa-ready').registerDpaReady({app,authenticat
 // Daisy's calls before PREPHUB Live: same voice engine, its own routes and its own script in the DPA Help Center "event-call" function.
 const eventCallVoice = require('./dpa-ready').registerDpaReady({app,authenticateHelux,twilioClient,authToken:TWILIO_AUTH_TOKEN,publicBaseUrl:PUBLIC_BASE_URL,fromNumber:TWILIO_FROM_NUMBER,heluxKey:HELUX_API_KEY,openaiKey:OPENAI_API_KEY,voice:OPENAI_VOICE,model:OPENAI_REALTIME_MODEL,API:'https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/event-call',BASE:'/api/v1/event-call'});
 
+// Daisy's Day 1 call to 100% ready leads: same voice engine, its own routes and its own script in the DPA Help Center "welcome-call" function.
+const welcomeCallVoice = require('./dpa-ready').registerDpaReady({app,authenticateHelux,twilioClient,authToken:TWILIO_AUTH_TOKEN,publicBaseUrl:PUBLIC_BASE_URL,fromNumber:TWILIO_FROM_NUMBER,heluxKey:HELUX_API_KEY,openaiKey:OPENAI_API_KEY,voice:OPENAI_VOICE,model:OPENAI_REALTIME_MODEL,API:'https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/welcome-call',BASE:'/api/v1/welcome-call'});
+
 // Daisy's calls to home inspectors and home insurance companies for First-Time Homebuyers: same voice engine, its own routes and its own script in the "ft-call" function.
 const ftCallVoice = require('./dpa-ready').registerDpaReady({app,authenticateHelux,twilioClient,authToken:TWILIO_AUTH_TOKEN,publicBaseUrl:PUBLIC_BASE_URL,fromNumber:TWILIO_FROM_NUMBER,heluxKey:HELUX_API_KEY,openaiKey:OPENAI_API_KEY,voice:OPENAI_VOICE,model:OPENAI_REALTIME_MODEL,API:'https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/ft-call',BASE:'/api/v1/ft-call'});
 
@@ -7650,6 +7653,7 @@ server.on("upgrade", (request, socket, head) => {
     if (dpaReadyVoice.handleUpgrade(request, socket, head)) return;
     if (formFinishVoice.handleUpgrade(request, socket, head)) return;
     if (eventCallVoice.handleUpgrade(request, socket, head)) return;
+    if (welcomeCallVoice.handleUpgrade(request, socket, head)) return;
     if (ftCallVoice.handleUpgrade(request, socket, head)) return;
     if (bdmRealtorVoice.handleUpgrade(request, socket, head)) return;
     if (aiBuilderVoice.handleUpgrade(request, socket, head)) return;
