@@ -76,3 +76,8 @@ test('asking for an agent connects the call, once, and nobody picking up is hand
  s.say({type:'response.created'});s.say({type:'response.done'});ws.emit('message',JSON.stringify({event:'mark',mark:{name:'bye'}}));await wait(450);
  assert.equal(r.hung.length,1);assert.match(r.hung[0].twiml,/<Dial[^>]*><Number>\+15550002222<\/Number><\/Dial>/);assert.match(r.hung[0].twiml,/dpa-ready\/after\?k=/);assert.ok(r.api.some(x=>x.args?.outcome==='transferred'));assert.ok(r.routes['/api/v1/dpa-ready/after']);ws.close();await wait(5);rig.extra=null;});
 test('scripts without a transfer number never transfer',async()=>{const r=rig(),{s,ws}=await onLine(r);const n=s.sent.length;s.say({type:'conversation.item.input_audio_transcription.completed',transcript:'agent'});assert.equal(s.sent.length,n);ws.close();await wait(5);});
+
+test('if she was mid-sentence, the connecting line is still said before the call moves',async()=>{rig.extra={transfer:{to:'+15550002222',line:'Of course. One moment while I connect you.'}};const r=rig(),{s,ws}=await onLine(r);
+ s.say({type:'response.created'});s.say({type:'conversation.item.input_audio_transcription.completed',transcript:'Can I speak to an agent?'});assert.equal(s.sent.at(-1).type,'response.cancel');
+ s.say({type:'response.done',response:{status:'cancelled'}});assert.match(s.sent.at(-1).response.instructions,/One moment while I connect you/);assert.equal(ws.sent.filter(x=>x.event==='mark').length,0);
+ s.say({type:'response.created'});s.say({type:'response.done'});assert.equal(ws.sent.filter(x=>x.event==='mark').length,1);ws.close();await wait(5);rig.extra=null;});
