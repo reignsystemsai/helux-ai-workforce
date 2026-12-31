@@ -135,7 +135,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   const ctx=await api('context',{call_id:id}),call={id,token:randomUUID(),name:ctx.name,kind:ctx.kind};call.missed=ctx.transfer?.missed||'';calls.set(id,call);call.daisy=daisy(call,ctx);
   if(ctx.mode==='loop'){practice(call,ctx,call.daisy);return res.json({ok:true,practice:true});}
   const q='?id='+id+'&t='+call.token;
-  try{const c=await twilioClient.calls.create({to:ctx.phone,from:fromNumber,url:base+BASE+'/voice'+q,method:'POST',statusCallback:base+BASE+'/status'+q,statusCallbackMethod:'POST',statusCallbackEvent:['completed'],timeout:28,timeLimit:420});call.sid=c.sid;res.json({ok:true,sid:c.sid});}
+  try{const c=await twilioClient.calls.create({to:ctx.phone,from:fromNumber,url:base+BASE+'/voice'+q,method:'POST',statusCallback:base+BASE+'/status'+q,statusCallbackMethod:'POST',statusCallbackEvent:['completed'],timeout:Math.min(Math.max(Number(ctx.ring)||28,15),55),timeLimit:420});call.sid=c.sid;res.json({ok:true,sid:c.sid});}
   catch(e){void call.daisy.end({status:'failed'});res.status(502).json({error:'The phone company did not place the call'+(e.code?' ('+e.code+')':'')});}
  }catch(e){console.error('DPA ready call:',e.message);res.status(e.message==='locked'?403:500).json({error:e.message});}});
  const known=req=>{const c=calls.get(String(req.query.id||''));return c&&same(req.query.t,c.token)&&twilio.validateRequest(authToken,req.headers['x-twilio-signature']||'',base+req.originalUrl,req.body||{})?c:null;};
