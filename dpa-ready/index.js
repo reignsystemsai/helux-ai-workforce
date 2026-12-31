@@ -27,13 +27,15 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   const ai=realtime(),said=[],early=[],seen=new Set(),muted=new Set();let patience=0,line=null,ready=false,open=false,active=false,ending=false,closed=false,turns=0,asked=0,stoppedAt=0,live=false,opener,lastWords='',last=false,next=null,quiet,cap,poll,finish,itemId=null,sentMs=0,startedAt=0,working=0,parted=false,nudges=0,beep=null,waitBeep;
   const lags=[],now=()=>new Date().toISOString(),send=e=>{if(ai.readyState===1)ai.send(JSON.stringify(e));};
   const say=words=>send({type:'response.create',response:{instructions:words}});
+  // On the inbound line she answers once every lookup is back, instead of talking over the ones still running.
+  const more=()=>call.kind==='inbound'&&working>0,inTheirs=call.kind==='inbound'?', in the language you have been speaking':'',PAUSE=Number(ctx.pause)||550;
   const hush=ms=>{clearTimeout(quiet);if(open&&!closed&&!ending)quiet=setTimeout(nobody,ms);};
   // After a link goes out they are busy with their phone, so she gives them real time before she speaks.
   const busyWithPhone=()=>call.waiting||call.texted||(call.kind==='newtime'&&turns>2);
   function nobody(){if(closed||ending||active)return hush(4000);if(busyWithPhone()&&asked===0){asked++;const first=!nudges++&&call.texted;say(first?'Say only: "Take your time. Texts can be slow." Then wait.':'Say only: "Take your time. I\'m right here." Then wait.');return hush(call.waiting?35000:25000);}
-   if(asked++<(busyWithPhone()?2:1)){say('Say only: "Are you still there?" Then wait.');return hush(9000);}
+   if(asked++<(busyWithPhone()?2:1)){say('Say only'+inTheirs+': "Are you still there?" Then wait.');return hush(9000);}
    if(patience++<(ctx.patient||0))return hush(20000); // a business may put her on hold
-   bye('Say only: "I\'ll let you go for now. Talk soon!"');}
+   bye('Say only'+inTheirs+': "I\'ll let you go for now. Talk soon!"');}
   // Sometimes she reaches for the phone before her closing words. Then the closing words are given to her.
   function closing(outcome){if(ctx.closings){ // the script brings its own last words; the news is always said before a goodbye
     const c=ctx.closings,told=said.some(x=>x.role==='daisy'&&ctx.news&&new RegExp(ctx.news,'i').test(x.text));const es=/[¿¡ñáéíóú]/i.test([...said].reverse().find(x=>x.role==='daisy')?.text||'');return outcome==='told'&&!told&&c.untold||es&&c[outcome+'_es']||c[outcome]||'';}
@@ -81,10 +83,10 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
    working--;if(e.name==='check_booking'&&out.booked)call.booked=out.when;
    said.push({role:'system',text:e.name+' '+JSON.stringify(args)+' → '+JSON.stringify(out),at:now()});
    if(e.name==='send_link'&&(out.sent||out.sending)){if(call.kind==='handoff'){call.waiting=true;watch();}else call.texted=true;}
-   send({type:'conversation.item.create',item:{type:'function_call_output',call_id:e.call_id,output:JSON.stringify(out)}});if(parted&&!active&&!working&&!ending&&!closed)return close();if(!closed&&!ending)call.owe=true;if(!active&&call.owe){call.owe=false;send({type:'response.create'});}}
+   send({type:'conversation.item.create',item:{type:'function_call_output',call_id:e.call_id,output:JSON.stringify(out)}});if(parted&&!active&&!working&&!ending&&!closed)return close();if(!closed&&!ending)call.owe=true;if(!active&&call.owe&&!more()){call.owe=false;send({type:'response.create'});}}
   // While they choose a time, look every two seconds so she can confirm it herself.
   function watch(){clearInterval(poll);let busy=false;poll=setInterval(async()=>{if(busy||closed||ending)return;busy=true;try{const b=await api('tool',{call_id:call.id,name:'check_booking',args:{}});if(b.booked){clearInterval(poll);call.waiting=false;said.push({role:'system',text:'They booked '+b.when,at:now()});api('tool',{call_id:call.id,name:'end_call',args:{outcome:'booked'}}).catch(()=>{});bye('Say exactly this, warmly, in the language you have been speaking: "Perfect, I see you\'re booked for '+b.when+'. Thank you for your time today. You\'re one step closer to becoming a homeowner. Have a great day, '+call.name+'!"');}}catch{}busy=false;},2000);}
-  ai.on('open',()=>send({type:'session.update',session:{type:'realtime',model,output_modalities:['audio'],reasoning:{effort:'minimal'},instructions:ctx.instructions,tools:ctx.tools,tool_choice:'auto',audio:audio(550,.6,false,hears)}}));
+  ai.on('open',()=>send({type:'session.update',session:{type:'realtime',model,output_modalities:['audio'],reasoning:{effort:'minimal'},instructions:ctx.instructions,tools:ctx.tools,tool_choice:'auto',audio:audio(PAUSE,.6,false,hears)}}));
   ai.on('message',raw=>{let m;try{m=JSON.parse(raw);}catch{return;}
    if(m.type==='session.updated'&&!ready){ready=true;say('Say exactly this and nothing else: "'+(ctx.opening||'Hi, is this '+call.name+'?')+'"');}
    if(m.type==='response.created'){active=true;lastWords='';parted=false;sentMs=0;startedAt=0;}
@@ -98,12 +100,12 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
    if(m.type==='response.output_audio_transcript.done')lastWords+=' '+(m.transcript||'');
    if(m.type==='response.output_audio_transcript.done'&&m.transcript?.trim()){said.push({role:'daisy',text:m.transcript.trim(),at:now()});call.back='';}
    if(m.type==='response.function_call_arguments.done')void tool(m);
-   if(m.type==='response.done'){active=false;if(!ending&&open&&m.response?.status!=='cancelled'&&parting(lastWords)){parted=true;if(!working)return close();return;}if(next){const w=next;next=null;bye(w);}else if(last)line?.mark('bye');else if(ending)return;else if(call.owe){call.owe=false;send({type:'response.create'});}else hush(Math.max(0,startedAt?startedAt+sentMs-Date.now():0)+(call.waiting?25000:busyWithPhone()?20000:8000));}
+   if(m.type==='response.done'){active=false;if(!ending&&open&&m.response?.status!=='cancelled'&&parting(lastWords)){parted=true;if(!working)return close();return;}if(next){const w=next;next=null;bye(w);}else if(last)line?.mark('bye');else if(ending)return;else if(call.owe&&!more()){call.owe=false;send({type:'response.create'});}else hush(Math.max(0,startedAt?startedAt+sentMs-Date.now():0)+(call.waiting?25000:busyWithPhone()?20000:8000));}
    if(m.type==='error')console.error('DPA ready voice:',m.error?.code||m.error?.message||'unknown');});
   ai.on('error',e=>{console.error('DPA ready voice connection:',e.message);hang();});
   ai.on('close',()=>{if(!closed)hang();});
   function greet(){if(open||closed)return;clearTimeout(opener);open=true;startedAt=Date.now();for(const a of early.splice(0))line.play(a);
-   const ends=()=>{if(active)return setTimeout(ends,60);setTimeout(()=>{live=true;send({type:'session.update',session:{type:'realtime',audio:{input:{turn_detection:audio(550,.6).input.turn_detection}}}});hush(9000);},Math.max(0,startedAt+sentMs-Date.now()-150));};ends();}
+   const ends=()=>{if(active)return setTimeout(ends,60);setTimeout(()=>{live=true;send({type:'session.update',session:{type:'realtime',audio:{input:{turn_detection:audio(PAUSE,.6).input.turn_detection}}}});hush(9000);},Math.max(0,startedAt+sentMs-Date.now()-150));};ends();}
   return {
    // True once she has something to say.
    async warm(ms){const until=Date.now()+ms;while(Date.now()<until&&!closed){if(early.length)return true;await new Promise(r=>setTimeout(r,25));}return false;},
