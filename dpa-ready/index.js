@@ -2,7 +2,7 @@
 // Daisy for 100% ready buyers. Its own module: it shares no script, stage or prompt with manager-calls.js.
 // Wording, tools and the contact lock live in the DPA Help Center "dpa-ready" function.
 // Two promises: she speaks as soon as the line opens, and she always hangs up.
-const {randomUUID,timingSafeEqual}=require('crypto'),{EventEmitter}=require('events'),twilio=require('twilio'),WebSocket=require('ws');
+const {randomUUID,timingSafeEqual}=require('crypto'),{EventEmitter}=require('events'),twilio=require('twilio'),WebSocket=require('ws'),{beepListener}=require('./beep.js');
 const DEFAULT_API='https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/dpa-ready',DEFAULT_BASE='/api/v1/dpa-ready',FRAME=160;
 // A goodbye is the last sentence she says, never a question ("I can take care of this. What do you need?").
 const parting=t=>/\b(?:good ?bye|bye|talk soon|take care(?! of)|(?:great|good|wonderful) (?:day|night|evening|one)|adi[oó]s|hasta (?:luego|pronto|ma[nñ]ana)|que tengas? (?:un )?(?:buen|excelente|lindo)[^.!?]*)(?![\wáéíóú])[^.!?]*[.!]*\s*$/i.test(String(t||'').trim());
@@ -24,7 +24,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
  // One Daisy. "line" is the phone (or the practice line): play(base64), clear(), mark(name), hangup().
  function daisy(call,ctx){
   const hears='A phone call with '+call.name+(call.kind==='realtor'?', a real estate agent':call.kind==='company'?', a business':', a home buyer')+', in English or sometimes Spanish. They may say: Hello? Yes, this is '+call.name+'. Speaking. Who is this?';
-  const ai=realtime(),said=[],early=[],seen=new Set(),muted=new Set();let patience=0,line=null,ready=false,open=false,active=false,ending=false,closed=false,turns=0,asked=0,stoppedAt=0,live=false,opener,lastWords='',last=false,next=null,quiet,cap,poll,finish,itemId=null,sentMs=0,startedAt=0,working=0,parted=false,nudges=0;
+  const ai=realtime(),said=[],early=[],seen=new Set(),muted=new Set();let patience=0,line=null,ready=false,open=false,active=false,ending=false,closed=false,turns=0,asked=0,stoppedAt=0,live=false,opener,lastWords='',last=false,next=null,quiet,cap,poll,finish,itemId=null,sentMs=0,startedAt=0,working=0,parted=false,nudges=0,beep=null,waitBeep;
   const lags=[],now=()=>new Date().toISOString(),send=e=>{if(ai.readyState===1)ai.send(JSON.stringify(e));};
   const say=words=>send({type:'response.create',response:{instructions:words}});
   const hush=ms=>{clearTimeout(quiet);if(open&&!closed&&!ending)quiet=setTimeout(nobody,ms);};
@@ -51,12 +51,18 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   function close(told){if(!told)api('tool',{call_id:call.id,name:'end_call',args:{outcome:call.texted||call.waiting?'link_sent':'said_goodbye'}}).catch(()=>{});ending=last=true;clearTimeout(quiet);clearInterval(poll);clearTimeout(finish);finish=setTimeout(hang,15000);if(!active)line?.mark('bye');}
   // The last thing she says is spoken by itself, with no tools, and the line closes when it has played.
   function bye(words){ending=true;clearTimeout(quiet);clearInterval(poll);clearTimeout(finish);finish=setTimeout(hang,20000);if(active){next=words;return;}last=true;send({type:'response.create',response:{instructions:words,tool_choice:'none'}});}
+  // Voicemail: hold the message until the greeting is over and the beep has played. Only for scripts that ask for it.
+  function leaveMessage(words){ending=true;beep=beep||beepListener();clearTimeout(quiet);clearInterval(poll);clearTimeout(finish);finish=setTimeout(hang,75000);
+   send({type:'session.update',session:{type:'realtime',audio:{input:{turn_detection:audio(550,.6,false).input.turn_detection}}}});
+   const until=Date.now()+30000;waitBeep=setInterval(()=>{if(closed)return clearInterval(waitBeep);if(!beep.ready()&&Date.now()<until)return;clearInterval(waitBeep);
+    said.push({role:'system',text:beep.beeped()?'message after the beep':'message after a quiet moment',at:now()});bye('This is a voicemail. Say exactly this and nothing else: "'+words+'"');clearTimeout(finish);finish=setTimeout(hang,45000);},50);}
   function hang(){if(closed)return;clearTimeout(finish);if(call.handTo&&line?.transfer){const to=call.handTo;call.handTo=null;return line.transfer(to);}line?.hangup();}
   // They asked for a person. She says one line, then their call rings the team's phone. Only for scripts that bring a number.
   function handOff(){const to=ctx.transfer?.to;if(!to||call.handed||ending||closed)return;call.handed=true;call.handTo=to;said.push({role:'system',text:'transfer to a person',at:now()});api('tool',{call_id:call.id,name:'end_call',args:{outcome:'transferred'}}).catch(()=>{});
    const es=/[¿¡ñáéíóú]/i.test([...said].reverse().find(x=>x.role==='daisy')?.text||'');const talking=active;line?.clear();bye('Say exactly this and nothing else: "'+(es?ctx.transfer.line_es:ctx.transfer.line)+'"');if(talking)send({type:'response.cancel'});}
   async function tool(e){if(seen.has(e.call_id))return;seen.add(e.call_id);if(e.name==='transfer_to_person'&&ctx.transfer?.to)return handOff();if(call.handed)return;let args={},out;try{args=JSON.parse(e.arguments||'{}');}catch{}
    if(e.name==='end_call'){if(ending)return;api('tool',{call_id:call.id,name:e.name,args}).catch(()=>{});said.push({role:'system',text:'end_call '+(args.outcome||''),at:now()});
+    if(args.outcome==='voicemail'&&ctx.wait_for_beep&&ctx.closings?.voicemail)return leaveMessage(ctx.closings.voicemail);
     if(args.outcome==='stopped'&&!ctx.closings&&!/off (?:our|the) list|lista/i.test(lastWords))return bye('Say exactly this, kindly, in the language you have been speaking: "I understand. I\'ll take you off our list. Have a great day, '+call.name+'."');
     if(!parted&&!parting(lastWords)){const w=[call.back,closing(args.outcome)].filter(Boolean).join(' ');if(w)return bye('Say exactly this, warmly, in the language you have been speaking: "'+w+'"');}
     if(!parted&&!parting(lastWords))return bye('Say one short, warm goodbye to '+call.name+' in the language you have been speaking, like "Talk soon, '+call.name+'!" Nothing else.');
@@ -103,9 +109,9 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
     // The first words were made while the phone was ringing. They play the moment the person finishes
     // "hello", or after a beat of silence. Until they have played, a "hello" on top of them is not an answer.
     opener=setTimeout(greet,1100);cap=setTimeout(()=>bye('Say only: "I have to let you go now. We\'ll follow up '+(call.kind==='company'?'with you':'by text')+'. Talk soon!"'),6*60000);},
-   hear(b64){if(ready)send({type:'input_audio_buffer.append',audio:b64});},
+   hear(b64){if(ctx.wait_for_beep)(beep=beep||beepListener()).hear(b64);if(ready)send({type:'input_audio_buffer.append',audio:b64});},
    marked(n){if(n==='bye'&&ending)setTimeout(hang,350);},
-   async end(extra={}){if(closed)return;closed=true;[quiet,cap,finish,opener].forEach(clearTimeout);clearInterval(poll);try{ai.close();}catch{}calls.delete(call.id);
+   async end(extra={}){if(closed)return;closed=true;[quiet,cap,finish,opener].forEach(clearTimeout);clearInterval(poll);clearInterval(waitBeep);try{ai.close();}catch{}calls.delete(call.id);
     said.push({role:'system',text:'Reply speed (ms): '+(lags.join(', ')||'none'),at:now()});
     await api('end',{call_id:call.id,sid:call.sid,transcript:said,...extra}).catch(e=>console.error('DPA ready save:',e.message));}
   };
