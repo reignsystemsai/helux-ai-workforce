@@ -3,11 +3,11 @@
 // Wording, tools and the contact lock live in the DPA Help Center "dpa-ready" function.
 // Two promises: she speaks as soon as the line opens, and she always hangs up.
 const {randomUUID,timingSafeEqual}=require('crypto'),{EventEmitter}=require('events'),twilio=require('twilio'),WebSocket=require('ws'),{beepListener}=require('./beep.js');
-const DEFAULT_API='https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/dpa-ready',DEFAULT_BASE='/api/v1/dpa-ready',FRAME=160;
+const DEFAULT_API='https://fklchtsxahepzfzgcqdp.supabase.co/functions/v1/dpa-ready',DEFAULT_BASE='/api/v1/dpa-ready',OLD_LINE='https://helux-ai-inbound-calls.onrender.com/api/v1/twilio/inbound?line=old',FRAME=160;
 // A goodbye is the last sentence she says, never a question ("I can take care of this. What do you need?").
 const parting=t=>/\b(?:good ?bye|bye|talk soon|take care(?! of)|(?:great|good|wonderful) (?:day|night|evening|one)|adi[oó]s|hasta (?:luego|pronto|ma[nñ]ana)|que tengas? (?:un )?(?:buen|excelente|lindo)[^.!?]*)(?![\wáéíóú])[^.!?]*[.!]*\s*$/i.test(String(t||'').trim());
 // "Agent", "operator", "can I speak to a human": they want a person, now. Not "are you a human?" and not "my real estate agent".
-const WHO='(?:agents?|operator|human(?: being)?|representative|rep|person|specialist|manager|supervisor|someone|somebody|doug(?:las)?|agente|operador|operadora|persona|humano|representante|alguien)';
+const WHO='(?:agents?|operator|human(?: being)?|representative|rep|person|specialist|manager|supervisor|someone|somebody|doug(?:las)?|bobby|agente|operador|operadora|persona|humano|representante|alguien)';
 const FILL='(?:(?:please|uh|um|hey|hi|hello|yes|yeah|no|okay|ok|daisy|just|a|an|the|real|live|actual|por favor|un|una|otra|with|to) )*';
 const wantsPerson=t=>{const all=String(t||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f’']/g,'');
  return all.split(/[.!?;,¿¡]+/).some(part=>{const w=part.replace(/[^a-z ]/g,' ').replace(/\s+/g,' ').trim();if(!w||/\b(?:dont|do not|not|no quiero|are you|is this|eres|my|mi)\b/.test(w))return false;
@@ -105,10 +105,12 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   function greet(){if(open||closed)return;clearTimeout(opener);open=true;startedAt=Date.now();for(const a of early.splice(0))line.play(a);
    const ends=()=>{if(active)return setTimeout(ends,60);setTimeout(()=>{live=true;send({type:'session.update',session:{type:'realtime',audio:{input:{turn_detection:audio(550,.6).input.turn_detection}}}});hush(9000);},Math.max(0,startedAt+sentMs-Date.now()-150));};ends();}
   return {
-   answer(l){line=l;
+   // True once she has something to say.
+   async warm(ms){const until=Date.now()+ms;while(Date.now()<until&&!closed){if(early.length)return true;await new Promise(r=>setTimeout(r,25));}return false;},
+   answer(l){line=l;call.answered=true;
     // The first words were made while the phone was ringing. They play the moment the person finishes
     // "hello", or after a beat of silence. Until they have played, a "hello" on top of them is not an answer.
-    opener=setTimeout(greet,1100);cap=setTimeout(()=>bye('Say only: "I have to let you go now. We\'ll follow up '+(call.kind==='company'?'with you':'by text')+'. Talk soon!"'),6*60000);},
+    opener=setTimeout(greet,call.incoming?250:1100);cap=setTimeout(()=>bye('Say only: "I have to let you go now. We\'ll follow up '+(call.kind==='company'?'with you':'by text')+'. Talk soon!"'),(Number(ctx.minutes)||6)*60000);},
    hear(b64){if(ctx.wait_for_beep)(beep=beep||beepListener()).hear(b64);if(ready)send({type:'input_audio_buffer.append',audio:b64});},
    marked(n){if(n==='bye'&&ending)setTimeout(hang,350);},
    async end(extra={}){if(closed)return;closed=true;[quiet,cap,finish,opener].forEach(clearTimeout);clearInterval(poll);clearInterval(waitBeep);try{ai.close();}catch{}calls.delete(call.id);
@@ -138,6 +140,16 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
   try{const c=await twilioClient.calls.create({to:ctx.phone,from:fromNumber,url:base+BASE+'/voice'+q,method:'POST',statusCallback:base+BASE+'/status'+q,statusCallbackMethod:'POST',statusCallbackEvent:['completed'],timeout:Math.min(Math.max(Number(ctx.ring)||28,15),55),timeLimit:420});call.sid=c.sid;res.json({ok:true,sid:c.sid});}
   catch(e){void call.daisy.end({status:'failed'});res.status(502).json({error:'The phone company did not place the call'+(e.code?' ('+e.code+')':'')});}
  }catch(e){console.error('DPA ready call:',e.message);res.status(e.message==='locked'?403:500).json({error:e.message});}});
+ // Someone is calling us. Their phone keeps ringing until her first words are ready, so she speaks the moment it connects.
+ // If anything goes wrong, the call goes back to the line that has always answered.
+ app.post(BASE+'/incoming',async(req,res)=>{if(!twilio.validateRequest(authToken,req.headers['x-twilio-signature']||'',base+req.originalUrl,req.body||{}))return res.sendStatus(403);
+  const x=new twilio.twiml.VoiceResponse();let call;
+  try{const ctx=await api('context',{from:req.body.From||'',sid:req.body.CallSid||''});call={id:ctx.call_id,token:randomUUID(),name:ctx.name,kind:ctx.kind,sid:req.body.CallSid,incoming:true,missed:ctx.transfer?.missed||''};
+   if(calls.has(call.id))throw Error('already answering');calls.set(call.id,call);call.daisy=daisy(call,ctx);if(!await call.daisy.warm(4000))throw Error('her voice did not start');
+   const s=x.connect().stream({url:base.replace(/^http/,'ws')+BASE+'/media'});s.parameter({name:'id',value:call.id});s.parameter({name:'t',value:call.token});
+   setTimeout(()=>{if(!call.answered)void call.daisy.end({status:'failed'});},20000).unref?.();
+  }catch(e){console.error('DPA ready incoming:',e.message);if(call?.daisy)void call.daisy.end({status:'failed'});x.redirect({method:'POST'},OLD_LINE);}
+  res.type('text/xml').send(x.toString());});
  const known=req=>{const c=calls.get(String(req.query.id||''));return c&&same(req.query.t,c.token)&&twilio.validateRequest(authToken,req.headers['x-twilio-signature']||'',base+req.originalUrl,req.body||{})?c:null;};
  app.post(BASE+'/voice',(req,res)=>{const c=known(req);if(!c)return res.sendStatus(403);const x=new twilio.twiml.VoiceResponse(),s=x.connect().stream({url:base.replace(/^http/,'ws')+BASE+'/media'});s.parameter({name:'id',value:c.id});s.parameter({name:'t',value:c.token});res.type('text/xml').send(x.toString());});
  // Nobody picked up the transfer: say so kindly and tell the team.
