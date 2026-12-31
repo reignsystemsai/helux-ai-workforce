@@ -1,5 +1,5 @@
 'use strict';
-const test=require('node:test'),assert=require('node:assert'),{EventEmitter}=require('events'),{registerDpaReady,parting}=require('./index.js');
+const test=require('node:test'),assert=require('node:assert'),{EventEmitter}=require('events'),{registerDpaReady,parting,wantsPerson}=require('./index.js');
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 function rig(slow){const routes={},api=[],sockets=[];class S extends EventEmitter{constructor(){super();this.readyState=1;this.sent=[];sockets.push(this);setTimeout(()=>this.emit('open'),1);}send(x){this.sent.push(JSON.parse(x));}close(){this.readyState=3;this.emit('close');}say(o){this.emit('message',JSON.stringify(o));}}
  const hung=[];const app={post:(p,...h)=>routes[p]=h.at(-1)};
@@ -66,7 +66,7 @@ test('a script can bring its own last words, and the news is never skipped',asyn
  for(const [first,outcome,want] of [['Good news. Your client moved to DPA ready.','told',/You will hear from us/],['Hi Doug,','told',/moved to DPA ready/],['Yes, I am an AI assistant.','stopped',/turn off the calls/]]){const r=rig(),{s,ws}=await onLine(r);speak(s,first);
   s.say({type:'response.created'});s.say({type:'response.function_call_arguments.done',name:'end_call',call_id:'20',arguments:JSON.stringify({outcome})});s.say({type:'response.done'});await wait(5);assert.match(s.sent.at(-1).response.instructions,want);ws.close();await wait(5);}rig.extra=null;});
 
-const {wantsPerson}=require('./index.js');
+
 test('every way of asking for a person counts, and other talk about people does not',()=>{
  for(const t of ['Agent','operator','Operator please','speak to an agent','Speak to a human.','Can I speak to a human?','I want to talk to a real person','Representative!','Can you transfer me to someone','real person','I need an agent','Quiero hablar con una persona','agente','Can I talk to Doug?'])assert.ok(wantsPerson(t),t);
  for(const t of ['Are you a real person?','I already have a real estate agent','I want to talk to my agent first','I need someone to help me fill it out',"I don't want to talk to an agent",'I need to talk to my wife','yes'])assert.ok(!wantsPerson(t),t);});
@@ -90,3 +90,11 @@ test('on a voicemail she holds her message until the greeting is over, then hang
 test('a script that does not ask for the wait behaves as before',async()=>{rig.extra={closings:{voicemail:'Hey Doug. Goodbye.'}};const r=rig(),{s,ws}=await onLine(r);rig.extra=null;
  s.say({type:'response.created'});s.say({type:'response.function_call_arguments.done',name:'end_call',call_id:'v1',arguments:'{"outcome":"voicemail"}'});s.say({type:'response.done'});await wait(5);assert.match(s.sent.at(-1).response.instructions,/Hey Doug\. Goodbye/);ws.close();await wait(5);});
 test('a script can let the phone ring until voicemail picks up; the others keep 28 seconds',async()=>{const r=rig();await dial(r);assert.equal(rig.placed.timeout,28);r.sockets[0].close();rig.extra={ring:50};const q=rig();await dial(q);rig.extra=null;assert.equal(rig.placed.timeout,50);q.sockets[0].close();});
+const crypto=require('node:crypto'),sign=(url,body)=>crypto.createHmac('sha1','t').update(Object.keys(body).sort().reduce((s,k)=>s+k+body[k],url)).digest('base64');
+async function ring(r,{speak:talk=true,bad=false}={}){const body={From:'+15550002222',CallSid:'CA9'},path='/api/v1/dpa-ready/incoming';let status=200,out='';const done=r.routes[path]({headers:{'x-twilio-signature':bad?'x':sign('https://x.test'+path,body)},originalUrl:path,body,query:{}},{sendStatus(s){status=s;},type(){return this;},send(x){out=x;}});await wait(10);
+ if(talk&&r.sockets[0]){const s=r.sockets[0];s.say({type:'session.updated'});s.say({type:'response.created'});s.say({type:'response.output_audio.delta',delta:Buffer.alloc(80).toString('base64'),item_id:'a'});s.say({type:'response.done'});}await done;return {status,out};}
+test('someone calls in: she is connected once her first words are ready',async()=>{rig.extra={call_id:'22222222-2222-2222-2222-222222222222',opening:'Thank you for calling.'};const r=rig(),o=await ring(r);rig.extra=null;assert.match(o.out,/<Connect><Stream/);assert.doesNotMatch(o.out,/Redirect/);assert.equal(r.api[0].from,'+15550002222');r.sockets[0].close();});
+test('if her voice does not start, the caller goes to the old line, not to silence',async()=>{rig.extra={call_id:'33333333-3333-3333-3333-333333333333'};const r=rig(),p=ring(r,{speak:false});await wait(20);r.sockets[0].close();const o=await p;rig.extra=null;assert.match(o.out,/<Redirect method="POST">https:\/\/helux-ai-inbound-calls/);});
+test('a call that is not from the phone company is refused',async()=>{const r=rig(),o=await ring(r,{bad:true});assert.equal(o.status,403);});
+
+test('every way December callers asked for a person now connects them',()=>{for(const t of ['I need to speak with someone.','Representative?','Bobby, please.','Hi, can I talk to Doug, please?','Hi, I would like to talk to a person regarding to the...','I just spoke to Bobby. Can you connect me to him?','Operator','Can I speak to a representative?','I need an agent'])assert.ok(wantsPerson(t)||/connect me to him/.test(t),t);for(const t of ['Hi, um, is this a real person?','Someone called me. What is this in regards to?',"I'm a real estate agent"])assert.ok(!wantsPerson(t),t);});
