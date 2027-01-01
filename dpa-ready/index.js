@@ -15,7 +15,7 @@ const wantsPerson=t=>{const all=String(t||'').toLowerCase().normalize('NFD').rep
    ||new RegExp('\\b(?:speak|talk|connect|transfer|forward|get|put|give|need|want|hablar|hable|comunicar|comuniqueme|comunicame|pasar|paseme|pasame|transferir|transfierame|quiero|necesito)\\b(?: (?:me|to|with|through|on|over|a|an|the|real|live|actual|speak|talk|con|una|un|hablar|phone|line|actually|directly))* '+WHO+'\\b').test(w)&&!/\b(?:need|want|quiero|necesito|get|give)(?: me)? (?:someone|somebody|alguien)\b/.test(w);});};
 const same=(a,b)=>{const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||''));return x.length===y.length&&timingSafeEqual(x,y);};
 
-function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBaseUrl,fromNumber,heluxKey,openaiKey,voice='marin',model='gpt-realtime-2.1',fetcher=fetch,Socket=WebSocket,API=DEFAULT_API,BASE=DEFAULT_BASE}){
+function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBaseUrl,fromNumber,heluxKey,openaiKey,voice='marin',model='gpt-realtime-2.1',fetcher=fetch,Socket=WebSocket,API=DEFAULT_API,BASE=DEFAULT_BASE,FALLBACK=OLD_LINE}){
  const calls=new Map(),handoffs=new Map(),media=new WebSocket.WebSocketServer({noServer:true}),base=String(publicBaseUrl).replace(/\/$/,'');
  async function api(action,body){const r=await fetcher(API,{method:'POST',headers:{'Content-Type':'application/json','x-helux-key':heluxKey},body:JSON.stringify({action:'voice_'+action,...body}),signal:AbortSignal.timeout(12000)});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'Function answered '+r.status);return j;}
  const realtime=()=>new Socket('wss://api.openai.com/v1/realtime?model='+encodeURIComponent(model),{headers:{Authorization:'Bearer '+openaiKey}});
@@ -117,7 +117,7 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
    marked(n){if(n==='bye'&&ending)setTimeout(hang,350);},
    async end(extra={}){if(closed)return;closed=true;[quiet,cap,finish,opener].forEach(clearTimeout);clearInterval(poll);clearInterval(waitBeep);try{ai.close();}catch{}calls.delete(call.id);
     said.push({role:'system',text:'Reply speed (ms): '+(lags.join(', ')||'none'),at:now()});
-    await api('end',{call_id:call.id,sid:call.sid,transcript:said,...extra}).catch(e=>console.error('DPA ready save:',e.message));}
+    await api('end',{call_id:call.id,sid:call.sid,transcript:said,...(call.topic?{topic:call.topic}:{}),...extra}).catch(e=>console.error('DPA ready save:',e.message));}
   };
  }
 
@@ -146,11 +146,11 @@ function registerDpaReady({app,authenticateHelux,twilioClient,authToken,publicBa
  // If anything goes wrong, the call goes back to the line that has always answered.
  app.post(BASE+'/incoming',async(req,res)=>{if(!twilio.validateRequest(authToken,req.headers['x-twilio-signature']||'',base+req.originalUrl,req.body||{}))return res.sendStatus(403);
   const x=new twilio.twiml.VoiceResponse();let call;
-  try{const ctx=await api('context',{from:req.body.From||'',sid:req.body.CallSid||''});call={id:ctx.call_id,token:randomUUID(),name:ctx.name,kind:ctx.kind,sid:req.body.CallSid,incoming:true,missed:ctx.transfer?.missed||''};
+  try{const topic=String(req.query?.topic||'');const ctx=await api('context',{from:req.body.From||'',sid:req.body.CallSid||'',...(topic?{topic}:{})});call={id:ctx.call_id,topic,token:randomUUID(),name:ctx.name,kind:ctx.kind,sid:req.body.CallSid,incoming:true,missed:ctx.transfer?.missed||''};
    if(calls.has(call.id))throw Error('already answering');calls.set(call.id,call);call.daisy=daisy(call,ctx);if(!await call.daisy.warm(4000))throw Error('her voice did not start');
    const s=x.connect().stream({url:base.replace(/^http/,'ws')+BASE+'/media'});s.parameter({name:'id',value:call.id});s.parameter({name:'t',value:call.token});
    setTimeout(()=>{if(!call.answered)void call.daisy.end({status:'failed'});},20000).unref?.();
-  }catch(e){console.error('DPA ready incoming:',e.message);if(call?.daisy)void call.daisy.end({status:'failed'});x.redirect({method:'POST'},OLD_LINE);}
+  }catch(e){console.error('DPA ready incoming:',e.message);if(call?.daisy)void call.daisy.end({status:'failed'});x.redirect({method:'POST'},FALLBACK+(FALLBACK!==OLD_LINE&&req.query?.topic==='message'?'?topic=message':''));}
   res.type('text/xml').send(x.toString());});
  const known=req=>{const c=calls.get(String(req.query.id||''));return c&&same(req.query.t,c.token)&&twilio.validateRequest(authToken,req.headers['x-twilio-signature']||'',base+req.originalUrl,req.body||{})?c:null;};
  app.post(BASE+'/voice',(req,res)=>{const c=known(req);if(!c)return res.sendStatus(403);const x=new twilio.twiml.VoiceResponse(),s=x.connect().stream({url:base.replace(/^http/,'ws')+BASE+'/media'});s.parameter({name:'id',value:c.id});s.parameter({name:'t',value:c.token});res.type('text/xml').send(x.toString());});
